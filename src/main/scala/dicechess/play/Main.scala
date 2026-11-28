@@ -29,6 +29,7 @@ import dicechess.play.server.{
   MeRoutes,
   OwnerBotRoutes,
   PlayerRoutes,
+  PlayRegistry,
   PlayRoutes,
   RatingRoutes,
   RematchRoutes,
@@ -48,6 +49,7 @@ import dicechess.play.ingest.IngestDeliverer
 import dicechess.play.rating.{Glicko2, RatingBatch}
 import dicechess.play.store.{
   BotStore,
+  FinishedGamesStore,
   GameStore,
   PgGameStore,
   Retention,
@@ -175,6 +177,18 @@ object Main extends IOApp.Simple:
           pg.settledRatingsByExternalId(_, _, Glicko2.ProvisionalDeviationThreshold)
         )
     )
+
+  /** The play routes as production mounts them, lifted out of [[serve]] for the same reason as [[registryFor]]: so a
+    * test can call the real composition. `GET /games/finished` (#343) is answered here, ahead of `GET /games/{id}`, and
+    * reads Postgres when there is one; without persistence it answers an empty page.
+    */
+  private[play] def playRoutesFor(
+      registry: PlayRegistry,
+      wsb: org.http4s.server.websocket.WebSocketBuilder2[IO],
+      session: Option[AuthSession],
+      pgStore: Option[PgGameStore]
+  ): org.http4s.HttpRoutes[IO] =
+    PlayRoutes(registry, wsb, session, finished = pgStore.getOrElse(FinishedGamesStore.empty))
 
   private[play] def initShowcaseConfig(
       parsed: Either[String, ShowcaseConfig] = ShowcaseConfig.fromEnv
@@ -520,7 +534,7 @@ object Main extends IOApp.Simple:
             .withPort(port)
             .withHttpWebSocketApp(wsb =>
               cors(
-                (HealthRoutes(version) <+> PlayRoutes(registry, wsb, authSession) <+> LobbyRoutes(
+                (HealthRoutes(version) <+> playRoutesFor(registry, wsb, authSession, pgStore) <+> LobbyRoutes(
                   lobby,
                   authSession
                 ) <+>

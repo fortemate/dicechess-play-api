@@ -139,6 +139,32 @@ class PgQueryCheckSuite extends CatsEffectSuite with TestContainerForAll:
       }
     }
 
+  test("the finished-games listing prepares and aligns for every filter combination — page and count"):
+    withContainers { pg =>
+      storeAndXa(pg).use { (db, xa) =>
+        val cases =
+          for
+            seats    <- FinishedGamesStore.Seats.values.toList
+            category <- List(None, Some(RatingCategory.Default))
+            search   <- List(None, Some("al_pha%"))
+            outcome  <- None :: FinishedGamesStore.Outcome.values.toList.map(Some(_))
+          yield FinishedGamesStore.Query(seats, category, search, outcome, limit = 20, offset = 40)
+        cases
+          .flatTraverse: query =>
+            (
+              misalignments[PgGameStore.FinishedListingTuple](
+                s"finishedGamesPageFragment($query)",
+                db.finishedGamesPageFragment(query),
+                xa
+              ),
+              misalignments[Long](s"finishedGamesCountFragment($query)", db.finishedGamesCountFragment(query), xa)
+            ).mapN(_ ++ _)
+          .map: problems =>
+            assertEquals(problems, Nil)
+            assertEquals(cases.size, 48, "the matrix must actually cover every combination, not a subset of it")
+      }
+    }
+
   test("the opponent aggregate prepares and aligns for one identity and for a merged claim set"):
     withContainers { pg =>
       storeAndXa(pg).use { (db, xa) =>

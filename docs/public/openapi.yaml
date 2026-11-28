@@ -609,6 +609,69 @@ paths:
                 required: [games, total]
         '400':
           description: A parameter carries a value outside its domain; the plain-text body names the parameter.
+  /games/finished:
+    get:
+      tags: [Discovery]
+      summary: List recently finished games (public)
+      description: >
+        The games that ended within the last windowDays days, with both seats' public faces,
+        newest first (finishedAt desc, then gameId desc — a total order), one page at a time. It
+        lists the games GET /games showed while they ran; technically aborted games are left
+        out. Filters combine with AND. Unknown parameters are ignored. Without a database the
+        listing is empty.
+      security: []
+      parameters:
+        - name: players
+          in: query
+          schema: { type: string, enum: [all, human, bots], default: all }
+          description: human — at least one seat is a human. bots — both seats are bots.
+        - name: category
+          in: query
+          schema: { type: string, enum: [bullet, blitz, rapid] }
+          description: >
+            Only games whose time control counts on this rating scale. Absent — any speed,
+            including controls that count on no scale (Unlimited, PerMove).
+        - name: q
+          in: query
+          schema: { type: string }
+          description: >
+            Only games where either seat's name contains this text, ignoring case and surrounding
+            spaces. Matched literally (% and _ are ordinary characters). Empty or blank — no
+            search. An anonymous seat has no name and is never found.
+        - name: result
+          in: query
+          schema: { type: string, enum: [white, black, draw] }
+          description: Only games White won, Black won, or that were drawn. Absent — any result.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 50, default: 50 }
+          description: Page size. 0 answers the total alone.
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+          description: How many games of the filtered listing to skip. Past the end the page is empty.
+      responses:
+        '200':
+          description: One page of finished games, the count of all games the filters keep, and the window.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  games:
+                    type: array
+                    items: { $ref: '#/components/schemas/FinishedGame' }
+                  total:
+                    type: integer
+                    description: >
+                      Games of the window matching players, category, q and result. Independent
+                      of limit and offset.
+                  windowDays:
+                    type: integer
+                    description: How many days back the listing reaches. The server's choice.
+                required: [games, total, windowDays]
+        '400':
+          description: A parameter carries a value outside its domain; the body names the parameter.
   /games/{id}:
     get:
       tags: [Discovery]
@@ -2080,6 +2143,44 @@ components:
           type: [string, 'null']
           description: Failure reason when refused.
       required: [armed]
+    FinishedGame:
+      type: object
+      description: One recently finished game of GET /games/finished.
+      properties:
+        gameId: { type: string }
+        players: { $ref: '#/components/schemas/FinishedPlayers' }
+        result: { type: string, enum: [white, black, draw] }
+        termination:
+          type: string
+          enum: [king_captured, timeout, resign, draw_agreement]
+          description: How the game ended.
+        timeControl:
+          description: Null only for a stored control the server cannot read back; no recorded game produces one.
+          oneOf:
+            - { $ref: '#/components/schemas/TimeControl' }
+            - { type: 'null' }
+        turns:
+          type: [integer, 'null']
+          description: >
+            Turns played, each side's turn counted as one. Null for a game recorded before turns
+            were counted whose archive could not supply the number.
+        finishedAt:
+          type: string
+          format: date-time
+          description: When the result was recorded (the start time of the saving transaction).
+      required: [gameId, players, result, termination, timeControl, turns, finishedAt]
+    FinishedPlayers:
+      type: object
+      description: >
+        Both seats of a finished game as public faces. The name is the participant's public name
+        at the time of the request. The rating is the one the seat carried into the game, never
+        the current one: null for a game that did not count on a competitive scale (casual, or
+        training against a bot), for a rated game whose update is not applied yet, for a rating
+        that was provisional at the time, and on an anonymous seat.
+      properties:
+        white: { $ref: '#/components/schemas/PublicFace' }
+        black: { $ref: '#/components/schemas/PublicFace' }
+      required: [white, black]
     PublicGame:
       type: object
       properties:

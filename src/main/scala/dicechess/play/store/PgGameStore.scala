@@ -72,6 +72,7 @@ final class PgGameStore private (
     with BotStore
     with AdminBotStore
     with GameResultsStore
+    with FinishedGamesStore
     with GameArchiveStore
     with RetentionStore
     with RatingStore
@@ -362,13 +363,13 @@ final class PgGameStore private (
                    server_seed, ladder, origin,
                    white_kind, black_kind, rated_requested, rating_domain, rating_policy_version, rating_outcome,
                    training_reference_source, training_reference_anchor_set, training_reference_anchor_epoch,
-                   training_reference_rating, training_reference_rd, training_reference_vol)
+                   training_reference_rating, training_reference_rd, training_reference_vol, turns)
                 VALUES (${id.value}::uuid, ${fg.whiteExternalId}, ${fg.blackExternalId}, ${fg.result},
                         ${fg.termination}, ${fg.rated}, ${fg.timeControl}, ${fg.serverSeed}, ${fg.ladder}, $origin,
                         ${fg.whiteKind}, ${fg.blackKind}, ${fg.ratedRequested}, ${fg.ratingDomain},
                         ${fg.ratingPolicyVersion.toShort}, ${fg.ratingOutcome},
                         ${reference.source}, ${reference.anchorSet}, ${reference.anchorEpoch},
-                        ${reference.rating}, ${reference.rd}, ${reference.vol})
+                        ${reference.rating}, ${reference.rd}, ${reference.vol}, ${fg.turns})
                 ON CONFLICT (game_id) DO NOTHING""".update.run.void
         }
     val keepAbort = snapshot.status match
@@ -3329,6 +3330,39 @@ final class PgGameStore private (
               rating_skip_reason = $skipReason
           WHERE game_id = ${gameId.value}::uuid""".update.run.void
 
+  // ── FinishedGamesStore (#343) ─────────────────────────────────────────────
+
+  /** See [[FinishedGamesStore.finishedGamesPage]]. The count and the page are read in one transaction; `limit = 0` asks
+    * for the count alone and skips the page read.
+    */
+  def finishedGamesPage(query: FinishedGamesStore.Query): IO[FinishedGamesStore.Page] =
+    val rows =
+      if query.limit == 0 then List.empty[FinishedGameRow].pure[ConnectionIO]
+      else
+        finishedGamesPageFragment(query)
+          .query[PgGameStore.FinishedListingTuple]
+          .to[List]
+          .map(_.flatMap(PgGameStore.finishedGameRow))
+    (finishedGamesCountFragment(query).query[Long].unique, rows)
+      .mapN((total, page) => FinishedGamesStore.Page(page, total))
+      .transact(xa)
+      .timeout(SaveTimeout)
+
+  /** The page read, named so `PgQueryCheckSuite` can prepare every filter combination (see [[pagedFragment]]). The
+    * account joins are always present here because the page shows names; with `LIMIT` they run once per listed row.
+    */
+  private[store] def finishedGamesPageFragment(query: FinishedGamesStore.Query): Fragment =
+    PgGameStore.FinishedListing.select ++ PgGameStore.FinishedListing.from ++ PgGameStore.FinishedListing.accounts ++
+      PgGameStore.FinishedListing.where(query) ++ PgGameStore.FinishedListing.order ++
+      fr"LIMIT ${query.limit.toLong} OFFSET ${query.offset.toLong}"
+
+  /** The total the page is cut from. It joins the accounts only when a search needs their names: every other filter
+    * reads `game_results` alone, so the default request counts straight off the window index.
+    */
+  private[store] def finishedGamesCountFragment(query: FinishedGamesStore.Query): Fragment =
+    val joins = if query.search.isDefined then PgGameStore.FinishedListing.accounts else Fragment.empty
+    fr"SELECT count(*)" ++ PgGameStore.FinishedListing.from ++ joins ++ PgGameStore.FinishedListing.where(query)
+
   // ── LeaderboardStore (#103) ───────────────────────────────────────────────
 
   /** Registered bots joined against transactionally maintained lifetime W-D-L before cutover, or the selected epoch's
@@ -4299,7 +4333,9 @@ object PgGameStore:
       ratedRequested: Option[Boolean],
       ratingDomain: String,
       ratingPolicyVersion: Int,
-      ratingOutcome: String
+      ratingOutcome: String,
+      // One record per turn of a side (#343), counted here so the public listing never decodes an archive payload.
+      turns: Int
   )
 
   /** `None` while the game is still active (or, for an ended snapshot, if `players` is unexpectedly missing a seat —
@@ -4338,7 +4374,8 @@ object PgGameStore:
             ratingOutcome =
               if !aborted && (rated || snapshot.ratingDomain.contains(RatingDomain.Training)) then
                 RatingOutcome.Pending.wireName
-              else RatingOutcome.Casual.wireName
+              else RatingOutcome.Casual.wireName,
+            turns = snapshot.turns.size
           )
         }
 
@@ -4372,6 +4409,130 @@ object PgGameStore:
   private def toBotRating(row: (Boolean, Option[String])): BotRating =
     val (onLadder, owner) = row
     BotRating(onLadder, owner)
+
+  /** The SQL of the finished-games listing (#343), assembled from named parts so the page and its count cannot drift
+    * apart: both read the same rows through [[FinishedListing.where]].
+    */
+  private[store] object FinishedListing:
+
+    /** `Principal.fromBotExternalId` in SQL: `bot:team:<team>:<name>`, both parts present, and nothing after them.
+      * Prefix and `split_part` tests rather than a regular expression: a search evaluates this for every seat of the
+      * window, and the pattern match was most of that request's cost.
+      */
+    private def isBot(column: String): String =
+      s"(g.$column LIKE 'bot:team:%' AND split_part(g.$column, ':', 3) <> '' " +
+        s"AND split_part(g.$column, ':', 4) <> '' AND split_part(g.$column, ':', 5) = '')"
+
+    /** `Principal.fromUserExternalId` in SQL: `user:` followed by a uuid. It guards the `::uuid` cast in [[account]],
+      * so a stored id of any other shape resolves to no account instead of failing the query.
+      */
+    private def isUser(column: String): String =
+      s"(g.$column LIKE 'user:%' AND pg_input_is_valid(substr(g.$column, 6), 'uuid'))"
+
+    /** A seat's public name: a bot's `<team> <name>`, an active account's current nickname, otherwise NULL — the same
+      * three cases as `PublicPlayer.ofExternalId`, which is what the route renders the row with.
+      */
+    private def name(column: String, account: String): String =
+      s"CASE WHEN ${isBot(column)} THEN split_part(g.$column, ':', 3) || ' ' || split_part(g.$column, ':', 4) " +
+        s"ELSE $account.nickname END"
+
+    private def account(alias: String, column: String): String =
+      s"LEFT JOIN play.users $alias ON $alias.is_active AND $alias.id = " +
+        s"CASE WHEN ${isUser(column)} THEN substr(g.$column, 6)::uuid END "
+
+    val select: Fragment = Fragment.const(
+      "SELECT g.game_id::text, g.white_external_id, g.black_external_id, wu.nickname, bu.nickname, g.result, " +
+        "g.termination, g.time_control, g.turns, g.finished_at, " +
+        "g.white_rating_before, g.white_rd_before, g.black_rating_before, g.black_rd_before"
+    )
+
+    val from: Fragment = Fragment.const("FROM play.game_results g")
+
+    val accounts: Fragment =
+      Fragment.const(account("wu", "white_external_id") + account("bu", "black_external_id"))
+
+    /** The window and the rows it never shows. The window boundary is this one comparison against the database clock.
+      * `termination <> 'aborted'` is spelled as the literal V16's partial index is declared with, so the planner can
+      * match the two; a game without an outcome has nothing to list either.
+      */
+    private val window: Fragment = Fragment.const(
+      s"WHERE g.finished_at >= now() - interval '${FinishedGamesStore.WindowDays} days' " +
+        s"AND g.termination <> '$AbortedTermination' AND g.result IS NOT NULL"
+    )
+
+    /** Newest first, then the game id: a total order, served by V16's index. */
+    val order: Fragment = Fragment.const("ORDER BY g.finished_at DESC, g.game_id DESC")
+
+    def where(query: FinishedGamesStore.Query): Fragment =
+      val bothBots = s"(${isBot("white_external_id")} AND ${isBot("black_external_id")})"
+      val seats    = query.seats match
+        case FinishedGamesStore.Seats.All       => Fragment.empty
+        case FinishedGamesStore.Seats.WithHuman => Fragment.const(s"AND NOT $bothBots")
+        case FinishedGamesStore.Seats.BotsOnly  => Fragment.const(s"AND $bothBots")
+      // The stored column, never the function that generates it: see `StoreQueryShapeSuite`.
+      val category = query.category.fold(Fragment.empty)(c => fr"AND g.category = ${c.wireName}")
+      val outcome  = query.outcome.fold(Fragment.empty)(o => fr"AND g.result = ${o.stored}")
+      val search   = query.search.fold(Fragment.empty) { text =>
+        val pattern = s"%${escapeLike(text)}%"
+        Fragment.const(s"AND (lower(${name("white_external_id", "wu")}) LIKE lower(") ++ fr"$pattern)" ++
+          Fragment.const(s"OR lower(${name("black_external_id", "bu")}) LIKE lower(") ++ fr"$pattern))"
+      }
+      window ++ seats ++ category ++ outcome ++ search
+
+    /** What the caller typed is data, not a pattern: `%`, `_` and the escape character itself match themselves. The
+      * backslash is PostgreSQL's default `LIKE` escape, and the pattern is bound, never spliced.
+      */
+    private[store] def escapeLike(text: String): String =
+      text.flatMap:
+        case c @ ('\\' | '%' | '_') => s"\\$c"
+        case c                      => c.toString
+
+  /** `game_results.termination` of a technically aborted game — the value the listing's index predicate is written with
+    * (V16).
+    */
+  private[store] val AbortedTermination: String = PlaysiteIngest.terminationOf(Termination.Aborted)
+
+  /** [[FinishedListing.select]]'s columns, in order. */
+  private[store] type FinishedListingTuple = (
+      String,
+      String,
+      String,
+      Option[String],
+      Option[String],
+      Option[Short],
+      String,
+      String,
+      Option[Int],
+      Instant,
+      Option[Double],
+      Option[Double],
+      Option[Double],
+      Option[Double]
+  )
+
+  /** `None` only for a row without an outcome, which [[FinishedListing]]'s own predicate already leaves out: the column
+    * is nullable, so it is read as such rather than trusted.
+    */
+  private def finishedGameRow(row: FinishedListingTuple): Option[FinishedGameRow] =
+    val (id, white, black, whiteNick, blackNick, result, termination, control, turns, finishedAt, wr, wrd, br, brd) =
+      row
+    result.map: outcome =>
+      FinishedGameRow(
+        GameId(id),
+        white,
+        black,
+        whiteNick,
+        blackNick,
+        outcome.toInt,
+        termination,
+        control,
+        turns,
+        finishedAt,
+        wr,
+        wrd,
+        br,
+        brd
+      )
 
   /** The `rating_domain` written for a row whose snapshot predates classification (#146): unknown, never inferred. */
   private val LegacyDomain: String = "legacy"

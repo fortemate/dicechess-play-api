@@ -57,23 +57,42 @@ object LiveGamesListing:
         case None | Some("activity") => Right(Order.Activity)
         case Some("rating")          => Right(Order.Rating)
         case Some(other)             => Left(s"order: '$other' must be 'activity' or 'rating'")
-      participants <- params.get("players") match
-        case None | Some("all") => Right(Participants.All)
-        case Some("human")      => Right(Participants.Human)
-        case Some("bots")       => Right(Participants.Bots)
-        case Some(other)        => Left(s"players: '$other' must be 'all', 'human', or 'bots'")
-      category <- params.get("category") match
-        case None        => Right(None)
-        case Some(value) =>
-          RatingCategory
-            .fromWireName(value)
-            .map(Some(_))
-            .toRight(
-              s"category: '$value' must be ${RatingCategory.values.map(c => s"'${c.wireName}'").mkString(", ")}"
-            )
-      limit  <- intParam(params, "limit", MaxPageSize, max = MaxPageSize)
-      offset <- intParam(params, "offset", 0, max = Int.MaxValue)
-    yield Query(order, participants, category, params.get("q").map(normalise).filter(_.nonEmpty), limit, offset)
+      participants <- participantsParam(params)
+      category     <- categoryParam(params)
+      limit        <- limitParam(params)
+      offset       <- offsetParam(params)
+    yield Query(order, participants, category, searchParam(params), limit, offset)
+
+  // The parameters the finished-games listing (`GET /games/finished`, #343) shares with this one are parsed here, once,
+  // so both listings accept the same values and answer a bad one with the same text.
+
+  private[server] def participantsParam(params: Map[String, String]): Either[String, Participants] =
+    params.get("players") match
+      case None | Some("all") => Right(Participants.All)
+      case Some("human")      => Right(Participants.Human)
+      case Some("bots")       => Right(Participants.Bots)
+      case Some(other)        => Left(s"players: '$other' must be 'all', 'human', or 'bots'")
+
+  private[server] def categoryParam(params: Map[String, String]): Either[String, Option[RatingCategory]] =
+    params.get("category") match
+      case None        => Right(None)
+      case Some(value) =>
+        RatingCategory
+          .fromWireName(value)
+          .map(Some(_))
+          .toRight(
+            s"category: '$value' must be ${RatingCategory.values.map(c => s"'${c.wireName}'").mkString(", ")}"
+          )
+
+  private[server] def limitParam(params: Map[String, String]): Either[String, Int] =
+    intParam(params, "limit", MaxPageSize, max = MaxPageSize)
+
+  private[server] def offsetParam(params: Map[String, String]): Either[String, Int] =
+    intParam(params, "offset", 0, max = Int.MaxValue)
+
+  /** `?q=`, normalised; `None` when it is absent or blank. */
+  private[server] def searchParam(params: Map[String, String]): Option[String] =
+    params.get("q").map(normalise).filter(_.nonEmpty)
 
   private def intParam(params: Map[String, String], name: String, default: Int, max: Int): Either[String, Int] =
     params.get(name) match

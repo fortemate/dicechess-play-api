@@ -17,7 +17,7 @@ import dicechess.play.core.{
   TimeControl
 }
 import dicechess.play.dice.DiceSource
-import dicechess.play.game.GameRoom
+import dicechess.play.game.{EngineOps, GameRoom}
 import dicechess.play.store.BotSeatPolicy
 import dicechess.play.wire.Codecs.given
 import fs2.Stream
@@ -631,16 +631,20 @@ class BotRoutesSuite extends munit.CatsEffectSuite:
             case None              => Nil
             case Some((uci, next)) => uci :: leafPath(next)
 
-        // Poll the room until a roll with a real decision is pending (auto-passes advance on their own).
+        // Poll the room until a roll with a real decision is pending (auto-passes advance on their own). The seat to
+        // move comes from the same read as the tree, the position in `GameMoves`, which is how the room itself judges
+        // whose turn a submit is. A separate `room.snapshot` read can lag one turn behind: when White's opening roll is
+        // a forced pass, it can still name White while the tree is already Black's.
         def movable(gameId: String): IO[(Seat, MoveTree)] =
           registry
             .get(GameId(gameId))
             .flatMap:
               case None       => IO.raiseError(RuntimeException("game vanished"))
               case Some(room) =>
-                (room.snapshot, room.legalMoves).flatMapN: (snap, moves) =>
+                room.legalMoves.flatMap: moves =>
                   if moves.dicePending && moves.legalMoves.children.nonEmpty then
-                    IO.pure((snap.activeSeat, moves.legalMoves))
+                    IO.fromEither(EngineOps.parse(moves.dfen).leftMap(message => RuntimeException(message)))
+                      .map(state => (EngineOps.activeSeat(state), moves.legalMoves))
                   else IO.sleep(50.millis) *> movable(gameId)
 
         def seed(gameId: String, token: String, seed: String): IO[Status] =

@@ -69,6 +69,22 @@ class PublicRematchStartupSuite extends CatsEffectSuite:
         Some(PublicRematchStartup(PublicRematchStartupPhase.AwaitingJoins, Some(epoch.plusSeconds(15))))
       )
       assertEquals(active.rematchStartup, Some(PublicRematchStartup(PublicRematchStartupPhase.Active)))
+      // The general `startup` (#334) mirrors it, with the rematch's own deadline rule and no cancel.
+      assertEquals(
+        pending.startup,
+        Some(
+          PublicStartup(
+            PublicRematchStartupPhase.AwaitingJoins,
+            JoinDeadlinePolicy.ForfeitAbsent,
+            cancellable = false,
+            Some(epoch.plusSeconds(15))
+          )
+        )
+      )
+      assertEquals(
+        active.startup,
+        Some(PublicStartup(PublicRematchStartupPhase.Active, JoinDeadlinePolicy.ForfeitAbsent, cancellable = false))
+      )
       assertEquals(wsState.rematchStartup, pending.rematchStartup)
       assert(!pendingJson.noSpaces.contains("joined"))
       assert(!pendingJson.noSpaces.contains("white-token"))

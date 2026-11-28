@@ -1,7 +1,7 @@
 package dicechess.play.server
 
 import cats.effect.{IO, Ref}
-import cats.effect.std.Console
+import cats.effect.std.{Console, Mutex}
 import cats.syntax.all.*
 import dicechess.play.core.*
 import dicechess.play.dice.DiceSource
@@ -28,7 +28,10 @@ final class GameRegistry private (
     deregisterHooks: CopyOnWriteArrayList[GameId => IO[Unit]],
     resumeHooks: CopyOnWriteArrayList[List[(GameId, List[Principal], GameOrigin)] => IO[Unit]],
     /** The eligibility rule set every game this registry creates is classified under (#146). */
-    val ratingPolicy: RatingPolicy
+    val ratingPolicy: RatingPolicy,
+    /** How games by link that wait for both seats are bounded (#334). */
+    invitations: GameRegistry.Invitations,
+    invitationLock: Mutex[IO]
 ) extends PlayRegistry:
 
   private var rematchService: Option[RematchService] = None
@@ -158,17 +161,26 @@ final class GameRegistry private (
       timeControl: TimeControl = TimeControl.Unlimited,
       requestedRated: Boolean = false,
       ladder: Boolean = false,
-      origin: GameOrigin = GameOrigin.Legacy
+      origin: GameOrigin = GameOrigin.Legacy,
+      joinWindow: Option[FiniteDuration] = None
   ): IO[Either[String, (GameId, GameRoom)]] =
     attachedGuard.get() match
+      // `admit` with the same compensation `AdmissionGuard.admitAndCreate` uses, so a waiting game by link (#334) is
+      // admitted exactly like every other game.
       case Some(guard) =>
         guard
-          .admitAndCreate(this, white, black, timeControl, origin, requestedRated, ladder)
+          .admit[GameRoom](List(white, black), origin.admissionPurpose, (gameId, _) => abortAndDeregister(gameId)): _ =>
+            createRoomInternal(white, black, timeControl, origin, requestedRated, ladder, joinWindow)
           .map(_.left.map(_.message))
       case None =>
-        createRoomInternal(white, black, timeControl, origin, requestedRated, ladder)
+        createRoomInternal(white, black, timeControl, origin, requestedRated, ladder, joinWindow)
 
   /** Shared friend-creation entry point. Classic rooms reject laboratory opt-ins rather than silently downgrading them.
+    *
+    * `awaitJoins` asks for the waiting phase of a game by link (#334): no roll and no clock until both seats have
+    * connected, a deadline [[GameRegistry.Invitations.joinWindow]] after creation, and `Abort` while it waits. The
+    * check of the open-invitation limit and the creation run under one lock, so two concurrent requests cannot both
+    * slip under it; only waiting games by link take that lock, so no other creation path is slowed by it.
     */
   override def createFriend(
       white: Principal,
@@ -176,11 +188,30 @@ final class GameRegistry private (
       timeControl: TimeControl,
       variant: Option[LaboratoryProtocol.VariantIdentity],
       protocolVersion: Option[Int],
-      @scala.annotation.unused requestedRated: Boolean
+      @scala.annotation.unused requestedRated: Boolean,
+      awaitJoins: Boolean
   ): IO[Either[String, (GameId, GameRoom)]] =
     if variant.isDefined || protocolVersion.isDefined then
       IO.pure(Left("laboratory games are unavailable on this registry"))
-    else create(white, black, timeControl, requestedRated = false)
+    else if !awaitJoins then create(white, black, timeControl, requestedRated = false)
+    else
+      invitationLock.lock.surround:
+        openInvitations(List(white, black).distinct).flatMap: open =>
+          if open >= invitations.maxOpen then IO.pure(Left(PlayRegistry.TooManyOpenInvitations))
+          else
+            create(
+              white,
+              black,
+              timeControl,
+              requestedRated = false,
+              joinWindow = Some(invitations.joinWindow)
+            )
+
+  /** The most games by link that any of `principals` currently has waiting for a friend. */
+  private def openInvitations(principals: List[Principal]): IO[Int] =
+    principals
+      .traverse(principal => gamesFor(principal).flatMap(_.filterA((_, room) => room.awaitingInvitation)).map(_.size))
+      .map(_.maxOption.getOrElse(0))
 
   private[server] def createRoomInternal(
       white: Principal,
@@ -188,17 +219,16 @@ final class GameRegistry private (
       timeControl: TimeControl,
       origin: GameOrigin,
       requestedRated: Boolean,
-      ladder: Boolean
+      ladder: Boolean,
+      joinWindow: Option[FiniteDuration] = None
   ): IO[Either[String, (GameId, GameRoom)]] =
     (GameId.random, diceSource()).flatMapN { (id, dice) =>
       createRoom(
         id,
         Map(Seat.White -> white, Seat.Black -> black),
         dice,
-        timeControl,
-        classify(white, black, requestedRated, timeControl, origin, ladder),
-        ladder = ladder,
-        origin = origin
+        configOf(classify(white, black, requestedRated, timeControl, origin, ladder), timeControl, ladder, origin)
+          .copy(joinWindow = joinWindow)
       )
     }
 
@@ -216,11 +246,25 @@ final class GameRegistry private (
         id,
         Map(Seat.White -> white, Seat.Black -> black),
         dice,
-        timeControl,
-        classify(white, black, requestedRated, timeControl, origin, ladder),
-        ladder = ladder,
-        origin = origin
+        configOf(classify(white, black, requestedRated, timeControl, origin, ladder), timeControl, ladder, origin)
       )
+
+  /** The room configuration a classified game is created with — the classification carried verbatim (#146). */
+  private def configOf(
+      classification: GameClassification,
+      timeControl: TimeControl,
+      ladder: Boolean,
+      origin: GameOrigin
+  ): GameRoom.GameConfig =
+    GameRoom.GameConfig(
+      timeControl = timeControl,
+      rated = classification.rated,
+      ladder = ladder,
+      origin = origin,
+      ratedRequested = classification.requestedRated,
+      ratingDomain = classification.domain,
+      ratingPolicyVersion = classification.policy.version
+    )
 
   /** The game's eligibility under this registry's policy (#146) — decided once here, carried verbatim afterwards. */
   private[server] def classify(
@@ -243,12 +287,9 @@ final class GameRegistry private (
       id: GameId,
       players: Map[Seat, Principal],
       dice: DiceSource,
-      timeControl: TimeControl,
-      classification: GameClassification,
-      ladder: Boolean,
-      origin: GameOrigin
+      config: GameRoom.GameConfig
   ): IO[Either[String, (GameId, GameRoom)]] =
-    if origin.isShowcase && !store.durable then IO.pure(Left(GameRegistry.ShowcaseRequiresPersistence))
+    if config.origin.isShowcase && !store.durable then IO.pure(Left(GameRegistry.ShowcaseRequiresPersistence))
     else
       for
         // Resolved here rather than inside the room: a room emits a snapshot on every move, so the seat faces must be
@@ -257,24 +298,16 @@ final class GameRegistry private (
         // Ratings (#290) follow the identical rationale: sampled once here, they ARE "the rating as of game start".
         seatIds <- IO.pure(players.values.map(_.externalId).toList)
         // The two resolvers read independent tables, so they run in parallel — one round-trip of latency, not two.
-        (names, ratings) <- (resolveNicknames(seatIds), ratingsFor(seatIds, timeControl)).parTupled
+        (names, ratings) <- (resolveNicknames(seatIds), ratingsFor(seatIds, config.timeControl)).parTupled
         made             <- GameRoom.create(
           players,
           dice,
-          config = GameRoom.GameConfig(
-            timeControl = timeControl,
-            rated = classification.rated,
-            ladder = ladder,
-            origin = origin,
-            ratedRequested = classification.requestedRated,
-            ratingDomain = classification.domain,
-            ratingPolicyVersion = classification.policy.version
-          ),
+          config = config,
           metadata = GameRoom.SeatMetadata(displayNames = names, ratings = ratings),
           tuning = tuning,
           persistence = GameRoom.RoomPersistence(
             save = store.save(id, _),
-            durability = durabilityFor(id, origin)
+            durability = durabilityFor(id, config.origin)
           )
         )
         result <- made.traverse: room =>
@@ -469,6 +502,39 @@ final class GameRegistry private (
 
 object GameRegistry:
 
+  /** The bounds of games by link that wait for both seats (#334): `joinWindow` is how long such a game waits from
+    * creation, `maxOpen` how many of them one principal may have waiting at once.
+    */
+  final case class Invitations(
+      joinWindow: FiniteDuration = Invitations.DefaultJoinWindow,
+      maxOpen: Int = Invitations.DefaultMaxOpen
+  )
+
+  object Invitations:
+    val DefaultJoinWindow: FiniteDuration = 10.minutes
+    val DefaultMaxOpen: Int               = 5
+    val Default: Invitations              = Invitations()
+
+    val JoinWindowVar = "PLAY_INVITATION_JOIN_WINDOW_SECONDS"
+    val MaxOpenVar    = "PLAY_INVITATION_MAX_OPEN"
+
+    /** The bounds an operator configured, or the defaults. An invalid value fails startup rather than falling back, so
+      * a typo cannot quietly ship a different limit. The window takes 60 to 86400 seconds. The limit takes 1 to the
+      * default: a deployment may tighten it, never loosen it.
+      */
+    def fromEnv(env: Map[String, String]): Either[String, Invitations] =
+      def bounded(name: String, default: Int, min: Int, max: Int): Either[String, Int] =
+        env.get(name) match
+          case None      => Right(default)
+          case Some(raw) =>
+            raw.trim.toIntOption
+              .filter(value => value >= min && value <= max)
+              .toRight(s"$name must be an integer from $min to $max")
+      for
+        window <- bounded(JoinWindowVar, DefaultJoinWindow.toSeconds.toInt, 60, 86400)
+        open   <- bounded(MaxOpenVar, DefaultMaxOpen, 1, DefaultMaxOpen)
+      yield Invitations(window.seconds, open)
+
   /** The refusal a showcase creation gets over a non-durable store (ADR-005 §7, #47). Public so the coordinator (#46)
     * can recognise it and answer `unavailable` rather than a generic failure.
     */
@@ -515,12 +581,14 @@ object GameRegistry:
       diceSource: () => IO[DiceSource] = () => DiceSource.newCommitReveal(),
       // `Legacy` by default (#146): a registry that is not told otherwise classifies exactly as every game before the
       // policy existed was classified. Production reads `RatingPolicy.fromEnv`.
-      ratingPolicy: RatingPolicy = RatingPolicy.Legacy
+      ratingPolicy: RatingPolicy = RatingPolicy.Legacy,
+      invitations: Invitations = Invitations.Default
   ): IO[GameRegistry] =
     (
       Ref.of[IO, Map[GameId, GameRoom]](Map.empty),
-      Ref.of[IO, Map[Principal, Set[GameId]]](Map.empty)
-    ).mapN { (rooms, byPlayer) =>
+      Ref.of[IO, Map[Principal, Set[GameId]]](Map.empty),
+      Mutex[IO]
+    ).mapN { (rooms, byPlayer, invitationLock) =>
       new GameRegistry(
         rooms,
         byPlayer,
@@ -532,7 +600,9 @@ object GameRegistry:
         new CopyOnWriteArrayList(),
         new CopyOnWriteArrayList(),
         new CopyOnWriteArrayList(),
-        ratingPolicy
+        ratingPolicy,
+        invitations,
+        invitationLock
       )
     }.flatTap: registry =>
       store match

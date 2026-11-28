@@ -16,5 +16,13 @@ trait PlayRegistry:
       timeControl: TimeControl,
       variant: Option[VariantIdentity],
       protocolVersion: Option[Int],
-      requestedRated: Boolean
+      requestedRated: Boolean,
+      // The waiting phase of a game by link (#334). Laboratory games always wait and ignore it.
+      awaitJoins: Boolean = false
   ): IO[Either[String, (GameId, GameRoom)]]
+
+object PlayRegistry:
+  /** The refusal of a game by link whose creator already has the most waiting games allowed (#334). `POST /games`
+    * answers it with `429 Too Many Requests` rather than `400`.
+    */
+  val TooManyOpenInvitations: String = "too many games by link are waiting for a friend"

@@ -83,7 +83,8 @@ class LaboratoryWebSocketSuite extends munit.CatsEffectSuite:
           timeControl: TimeControl,
           variant: Option[Lab.VariantIdentity],
           protocolVersion: Option[Int],
-          requestedRated: Boolean
+          requestedRated: Boolean,
+          awaitJoins: Boolean
       ): IO[Either[String, (GameId, GameRoom)]] = IO.pure(Left("unused in WebSocket test"))
 
     EmberServerBuilder

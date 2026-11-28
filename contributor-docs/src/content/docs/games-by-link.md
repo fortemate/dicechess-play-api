@@ -12,9 +12,9 @@ description: Version 1 contract for the waiting phase of a game by link — the 
 the shapes in code, and `contracts/startup-v1.json` holds the fixtures that `StartupWireSuite`
 checks against the production codecs. Clients test against the same file.
 
-Until the server behaviour of #334 is released, `POST /games` accepts `awaitJoins` but never grants
-it: responses carry no `startup`, every game starts as before, and `Abort` is refused. A client
-written against this page therefore works with both servers.
+A server released before #334 accepts `awaitJoins` but never grants it: its responses carry no
+`startup`, every game starts as before, and `Abort` is refused. A client written against this page
+therefore works with both servers.
 
 ## Scope
 
@@ -157,9 +157,8 @@ after its deadline is aborted at once.
 | `PLAY_INVITATION_MAX_OPEN`            | How many games by link one principal may have waiting at once; the next `POST /games` with `awaitJoins` answers `429`. Default and maximum `5`, so a deployment can only tighten it. |
 
 Guest ids are chosen by the client, so the limit stops accidental piles (repeated clicks, reloads),
-not a determined abuser. Both variables arrive with the implementation of #334; the
-[configuration reference](../configuration/) lists them from that release, including their valid
-ranges.
+not a determined abuser. The [configuration reference](../configuration/) lists both variables with
+their valid ranges; an invalid value fails startup.
 
 ## Compatibility
 

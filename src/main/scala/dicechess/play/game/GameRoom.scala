@@ -1220,6 +1220,9 @@ final class GameRoom private (
             case GameCommand.SubmitTurn(_, _) if s.lab.isDefined =>
               answer(reply, TurnVerdict.Refused("use a versioned LabCommand")).as(s)
             case GameCommand.SubmitTurn(uci, offerDraw) => handleSubmitTurn(s, seat, uci, offerDraw, receivedAt, reply)
+            // Part of the vocabulary since the #334 contract; no game is cancellable until the waiting phase of a game
+            // by link exists, so it is refused like any command that does not apply.
+            case GameCommand.Abort => answer(reply, TurnVerdict.Refused(NotCancellable)).as(s)
 
   private def handleResign(
       s: Session,
@@ -1443,6 +1446,7 @@ object GameRoom:
   private val NotYourTurn        = "not your turn"
   private val GameOverReason     = "game is over"
   private val AbortedReason      = "game aborted before the command could be applied"
+  private val NotCancellable     = "only a game waiting for both players can be cancelled"
 
   /** Per-subscriber fan-out buffer. A subscriber this many events behind is dropped, never blocking the writer. */
   val DefaultFanOutBuffer: Int = 256

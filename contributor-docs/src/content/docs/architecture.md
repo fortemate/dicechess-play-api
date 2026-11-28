@@ -71,7 +71,8 @@ Routes are grouped by audience rather than by resource:
 - **Operational** — `GET /health`, `GET /version`.
 - **Human game surface** — `POST /games`, `GET /games/{id}`, `GET /games/{id}/ws?token=…`. The
   token grants the seat; redeeming it is also when the seat learns who is sitting in it (#285),
-  from the session or a `?guest=` uuid.
+  from the session or a `?guest=` uuid. A game created with `awaitJoins` waits for both seats and
+  can be cancelled meanwhile ([Games by link](../games-by-link/)).
 - **Public discovery** — `GET /games`, `GET /leaderboard`, `GET /bots/{team}/{name}`, plus the
   history endpoints.
 - **Showcase table** — `GET /showcase` and `POST /showcase/claim` (ADR-005, #46), mounted only with

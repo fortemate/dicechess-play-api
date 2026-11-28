@@ -339,6 +339,7 @@ Indexes:
 | `black_rd_before` | `double precision` | yes | — | — |
 | `black_rd_after` | `double precision` | yes | — | — |
 | `rating_epoch` | `integer` | yes | — | — |
+| `turns` | `integer` | yes | — | — |
 
 Check constraints:
 
@@ -363,6 +364,7 @@ Indexes:
 - `game_results_black_finished_idx` — `CREATE INDEX game_results_black_finished_idx ON public.game_results USING btree (black_external_id, finished_at DESC)`
 - `game_results_epoch_computed_idx` — `CREATE INDEX game_results_epoch_computed_idx ON public.game_results USING btree (rating_epoch, category, rating_applied_at DESC) WHERE ((rating_outcome = 'applied'::text) AND (rating_domain <> 'training'::text))`
 - `game_results_epoch_cutoff_idx` — `CREATE INDEX game_results_epoch_cutoff_idx ON public.game_results USING btree (rating_epoch, category, finished_at DESC) WHERE (rating_epoch IS NOT NULL)`
+- `game_results_finished_listing_idx` — `CREATE INDEX game_results_finished_listing_idx ON public.game_results USING btree (finished_at DESC, game_id DESC) WHERE ((termination <> 'aborted'::text) AND (result IS NOT NULL))`
 - `game_results_ladder_idx` — `CREATE INDEX game_results_ladder_idx ON public.game_results USING btree (ladder) WHERE ladder`
 - `game_results_lifetime_computed_idx` — `CREATE INDEX game_results_lifetime_computed_idx ON public.game_results USING btree (category, COALESCE(rating_applied_at, finished_at) DESC) WHERE ((rating_outcome = ANY (ARRAY['applied'::text, 'legacy'::text])) AND (rating_domain <> 'training'::text))`
 - `game_results_lifetime_cutoff_idx` — `CREATE INDEX game_results_lifetime_cutoff_idx ON public.game_results USING btree (category, finished_at DESC) WHERE ((rating_outcome = ANY (ARRAY['applied'::text, 'legacy'::text])) AND (rating_domain <> 'training'::text))`

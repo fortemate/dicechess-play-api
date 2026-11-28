@@ -53,8 +53,14 @@ class FinishedGamesListingSuite extends munit.FunSuite:
 
   test("every parameter reaches the query"):
     assertEquals(
-      parsed("players" -> "human", "category" -> "blitz", "q" -> "  MoR ", "result" -> "black", "limit" -> "10",
-        "offset" -> "30"),
+      parsed(
+        "players"  -> "human",
+        "category" -> "blitz",
+        "q"        -> "  MoR ",
+        "result"   -> "black",
+        "limit"    -> "10",
+        "offset"   -> "30"
+      ),
       Query(Seats.WithHuman, Some(RatingCategory.Blitz), Some("mor"), Some(Outcome.BlackWon), 10, 30)
     )
     assertEquals(parsed("players" -> "bots", "result" -> "white").seats, Seats.BotsOnly)
@@ -88,7 +94,12 @@ class FinishedGamesListingSuite extends munit.FunSuite:
     assertEquals(settled.players.white.rating, Some(1612.5))
     assertEquals(settled.players.black.rating, Some(1480.0))
     val provisional = FinishedGamesListing.game(
-      row(whiteRating = Some(1612.5), whiteRd = Some(threshold + 0.001), blackRating = Some(1480.0), blackRd = Some(60.0))
+      row(
+        whiteRating = Some(1612.5),
+        whiteRd = Some(threshold + 0.001),
+        blackRating = Some(1480.0),
+        blackRd = Some(60.0)
+      )
     )
     assertEquals(provisional.players.white.rating, None)
     assertEquals(provisional.players.black.rating, Some(1480.0))
@@ -106,7 +117,10 @@ class FinishedGamesListingSuite extends munit.FunSuite:
     assertEquals(game.players.white, PublicPlayer.anonymousHuman)
 
   test("result, time control and turns"):
-    assertEquals(List(1, -1, 0).map(r => FinishedGamesListing.game(row(result = r)).result), List("white", "black", "draw"))
+    assertEquals(
+      List(1, -1, 0).map(r => FinishedGamesListing.game(row(result = r)).result),
+      List("white", "black", "draw")
+    )
     assertEquals(FinishedGamesListing.game(row()).timeControl, Some(TimeControl.Fischer(300, 3)))
     assertEquals(FinishedGamesListing.game(row(timeControl = "Hourglass(5)")).timeControl, None)
     assertEquals(FinishedGamesListing.game(row(turns = None)).turns, None)

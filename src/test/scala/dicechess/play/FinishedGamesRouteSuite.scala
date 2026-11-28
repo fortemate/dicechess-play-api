@@ -35,7 +35,9 @@ class FinishedGamesRouteSuite extends CatsEffectSuite with TestContainerForAll:
   private def get(http: HttpApp[IO], uri: Uri) = http.run(Request[IO](Method.GET, uri))
 
   private def listing(http: HttpApp[IO], uri: Uri): IO[FinishedGames] =
-    get(http, uri).flatMap(_.bodyText.compile.string).flatMap(body => IO.fromEither(io.circe.parser.decode[FinishedGames](body)))
+    get(http, uri)
+      .flatMap(_.bodyText.compile.string)
+      .flatMap(body => IO.fromEither(io.circe.parser.decode[FinishedGames](body)))
 
   private def ended(white: Principal, black: Principal, result: GameResult, termination: Termination): GameSnapshot =
     val turn = TurnRecord(1L, "w", List(1, 1, 4), List("e2e4"), "fen-after")
@@ -63,10 +65,10 @@ class FinishedGamesRouteSuite extends CatsEffectSuite with TestContainerForAll:
       page     <- finished.as[Json]
       bad      <- get(http, uri"/games/finished?result=win")
       // The play routes answer a refusal the way `GET /games` does: the message as a JSON string.
-      message  <- bad.as[String]
-      live     <- get(http, uri"/games")
-      listing  <- live.as[LiveGames]
-      unknown  <- get(http, uri"/games/0198c0de-0000-7000-8000-00000000dead")
+      message <- bad.as[String]
+      live    <- get(http, uri"/games")
+      listing <- live.as[LiveGames]
+      unknown <- get(http, uri"/games/0198c0de-0000-7000-8000-00000000dead")
     yield
       assertEquals(finished.status, Status.Ok)
       assertEquals(page, Json.obj("games" -> Json.arr(), "total" -> Json.fromInt(0), "windowDays" -> Json.fromInt(7)))
@@ -83,7 +85,12 @@ class FinishedGamesRouteSuite extends CatsEffectSuite with TestContainerForAll:
           aborted <- GameId.random
           _       <- db.save(
             played,
-            ended(Principal.Guest(guestId), Principal.Bot("house", "alpha"), GameResult.Win(Side.Black), Termination.Resign)
+            ended(
+              Principal.Guest(guestId),
+              Principal.Bot("house", "alpha"),
+              GameResult.Win(Side.Black),
+              Termination.Resign
+            )
           )
           _ <- db.save(
             aborted,

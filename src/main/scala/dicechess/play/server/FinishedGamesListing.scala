@@ -10,8 +10,8 @@ import java.time.Instant
 
 /** One recently finished game in the public listing (`GET /games/finished`, #343): who played, how it ended and when.
   * Shaped like [[LiveGame]] where the two overlap (`gameId`, `players`, `timeControl`), so a client renders both
-  * listings with one row model. It carries nothing that describes a game in progress, and no position: the replay
-  * (`GET /games/{id}/history`) is where a finished game is looked at.
+  * listings with one row model. It carries nothing that describes a game in progress, and no position: the replay (`GET
+  * /games/{id}/history`) is where a finished game is looked at.
   *
   * `timeControl` is `None` only for a stored control this server cannot read back, and `turns` only for a game recorded
   * before turns were counted whose archive could not answer.
@@ -63,8 +63,8 @@ object FinishedGamesListing:
       offset = offset
     )
 
-  /** A stored row as the public sees it. Both seats go through `PublicPlayer.ofExternalId`, so no external id can
-    * reach the response and a guest stays anonymous whatever the row holds.
+  /** A stored row as the public sees it. Both seats go through `PublicPlayer.ofExternalId`, so no external id can reach
+    * the response and a guest stays anonymous whatever the row holds.
     *
     * A seat's `rating` is the one it carried INTO the game, and only when its deviation at that moment passes the
     * leaderboard's own visibility threshold — the rule that hides a provisional rating everywhere else. A row with no

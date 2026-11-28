@@ -70,8 +70,11 @@ class FinishedGamesStoreSuite extends CatsEffectSuite with TestContainerForAll:
   test("newest first, and games that ended at the same instant are ordered by game id, so pages never overlap"):
     withStore { db =>
       // One transaction, one `now()`: the three games share their `finished_at` exactly.
-      val tied  = List("00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000c",
-        "00000000-0000-0000-0000-00000000000b").map(UUID.fromString)
+      val tied = List(
+        "00000000-0000-0000-0000-00000000000a",
+        "00000000-0000-0000-0000-00000000000c",
+        "00000000-0000-0000-0000-00000000000b"
+      ).map(UUID.fromString)
       val write = tied.traverse_ { id =>
         sql"""INSERT INTO play.game_results
                 (game_id, white_external_id, black_external_id, result, termination, rated, time_control,
@@ -172,15 +175,14 @@ class FinishedGamesStoreSuite extends CatsEffectSuite with TestContainerForAll:
         black <- insert(db, result = Some(-1), secondsAgo = 20)
         draw  <- insert(db, result = Some(0), termination = "draw_agreement", secondsAgo = 30)
         found <- Outcome.values.toList.traverse(o => db.finishedGamesPage(Query(outcome = Some(o))).map(o -> _))
-      yield
-        assertEquals(
-          found.map((outcome, page) => outcome -> (page.rows.map(r => (r.gameId.value, r.result)), page.total)).toMap,
-          Map(
-            Outcome.WhiteWon -> (List(white.toString -> 1), 1L),
-            Outcome.BlackWon -> (List(black.toString -> -1), 1L),
-            Outcome.Draw     -> (List(draw.toString -> 0), 1L)
-          )
+      yield assertEquals(
+        found.map((outcome, page) => outcome -> (page.rows.map(r => (r.gameId.value, r.result)), page.total)).toMap,
+        Map(
+          Outcome.WhiteWon -> (List(white.toString -> 1), 1L),
+          Outcome.BlackWon -> (List(black.toString -> -1), 1L),
+          Outcome.Draw     -> (List(draw.toString -> 0), 1L)
         )
+      )
     }
 
   test("q: either seat's public name, ignoring case — a bot's name or an active account's current nickname"):
@@ -241,7 +243,10 @@ class FinishedGamesStoreSuite extends CatsEffectSuite with TestContainerForAll:
         found  <- db.finishedGamesPage(Query(search = Some("house")))
         humans <- ids(db, Query(seats = Seats.WithHuman))
       yield
-        assertEquals(page.rows.map(r => (r.gameId.value, r.whiteNickname, r.blackNickname)), List((odd.toString, None, None)))
+        assertEquals(
+          page.rows.map(r => (r.gameId.value, r.whiteNickname, r.blackNickname)),
+          List((odd.toString, None, None))
+        )
         assertEquals((found.rows, found.total), (Nil, 0L), "an id that is not a registered bot's has no bot name")
         assertEquals(humans, List(odd.toString))
     }
@@ -263,8 +268,10 @@ class FinishedGamesStoreSuite extends CatsEffectSuite with TestContainerForAll:
         assertEquals((r.blackRatingBefore, r.blackRdBefore), (Some(1480.0), Some(201.0)))
         assertEquals((r.turns, r.termination, r.timeControl), (Some(31), "resign", "Fischer(300,3)"))
         val c = byId(casual.toString)
-        assertEquals((c.whiteRatingBefore, c.whiteRdBefore, c.blackRatingBefore, c.blackRdBefore, c.turns),
-          (None, None, None, None, None))
+        assertEquals(
+          (c.whiteRatingBefore, c.whiteRdBefore, c.blackRatingBefore, c.blackRdBefore, c.turns),
+          (None, None, None, None, None)
+        )
     }
 
   test("the terminal save writes the turn count with the row, and a repeated save leaves the row as it was"):
@@ -273,7 +280,8 @@ class FinishedGamesStoreSuite extends CatsEffectSuite with TestContainerForAll:
       val snapshot = GameSnapshot(
         version = 3L,
         dfen = EngineOps.InitialDfen,
-        players = Map(Seat.White -> Principal.Guest(UUID.randomUUID().toString), Seat.Black -> Principal.Bot("house", "alpha")),
+        players =
+          Map(Seat.White -> Principal.Guest(UUID.randomUUID().toString), Seat.Black -> Principal.Bot("house", "alpha")),
         seatTokens = Map(Seat.White -> "tok-w", Seat.Black -> "tok-b"),
         serverSeed = "ab12cd34",
         clientSeeds = Map.empty,

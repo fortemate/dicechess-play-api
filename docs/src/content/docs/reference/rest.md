@@ -266,6 +266,51 @@ GET /games?order=rating&players=human&category=blitz&q=alpha&limit=25&offset=25
 }
 ```
 
+### List recently finished games
+
+`GET /games/finished` — **public.** The games that ended in the last `windowDays` days (7), both seats' public faces, newest first. It lists the games `GET /games` showed while they ran; a technically aborted game is left out. Each `gameId` opens the replay at [`GET /games/{id}/history`](#get-game-history-replay).
+
+The parameters are those of [`GET /games`](#list-live-games), with the same values and the same errors, plus `result`. There is no `order`. Filters combine with AND, and parameters the listing does not know are ignored.
+
+| Parameter | Values | Default | Meaning |
+|---|---|---|---|
+| `players` | `all`, `human`, `bots` | `all` | `human`: at least one seat is a human. `bots`: both seats are bots. |
+| `category` | `bullet`, `blitz`, `rapid` | any speed | Only games whose time control counts on that [rating scale](../../rating/). |
+| `q` | text | no search | Only games where either seat's `name` contains the text, ignoring case and surrounding spaces. The text is matched literally: `%` and `_` are ordinary characters. |
+| `result` | `white`, `black`, `draw` | any result | Only games White won, Black won, or that were drawn. |
+| `limit` | `0`–`50` | `50` | Page size. `0` answers `total` alone. |
+| `offset` | `0` and up | `0` | How many games of the filtered listing to skip. |
+
+- **Order.** By `finishedAt` descending, then `gameId` descending. The order is total: while the filtered listing does not change, the same games come in the same order, and consecutive pages neither overlap nor skip a game.
+- **Window.** A game is listed while its `finishedAt` is at most `windowDays` days behind the server clock. The window is the server's choice; read its length from `windowDays` instead of assuming it. `finishedAt` is the start time of the transaction that recorded the result, so it can trail the last move by the time that save took.
+- **Paging.** `total` counts the games of the window that `players`, `category`, `q` and `result` keep, and does not depend on `limit` or `offset`. Walk the listing with `offset=0, 50, 100, …` until `offset >= total`; an `offset` past the end answers an empty `games`. New games enter at the front and old ones leave the window between two requests, which shifts every later offset: a walk over several pages may repeat a game, so treat `gameId` as the key. Within one response, `games` and `total` are read from the same snapshot.
+- **Seats.** `name` is the participant's public name today: an account's current nickname, a bot's `<team> <name>`, `null` for a guest and for an account that no longer exists. `q` searches these names, so it never finds an anonymous seat. `rating` is described under [Data Shapes → Finished game](../data-shapes/#finished-game).
+- **Errors.** `400` naming the parameter when a value is outside the table above (for example `result=win`), as in `GET /games`.
+- **Without a database** the node records no finished games, and the listing is empty (`total` is `0`).
+
+```
+GET /games/finished?players=human&category=blitz&result=white&q=alpha&limit=25&offset=25
+```
+
+```json
+{
+  "games": [{
+    "gameId": "game-uuid",
+    "players": {
+      "white": { "kind": "Human", "name": "alphaplayer", "rating": 1612.5 },
+      "black": { "kind": "Bot", "name": "house greedy", "rating": null }
+    },
+    "result": "white",
+    "termination": "king_captured",
+    "timeControl": { "Fischer": { "initialSeconds": 300, "incrementSeconds": 3 } },
+    "turns": 58,
+    "finishedAt": "2026-11-27T10:15:30.123456Z"
+  }],
+  "total": 26,
+  "windowDays": 7
+}
+```
+
 ### Get legal moves
 
 `GET /games/{id}/moves` — **public.** The single source of the full [legal-move tree](../../game-mechanics/#legal-moves) for the pending roll, never capped.

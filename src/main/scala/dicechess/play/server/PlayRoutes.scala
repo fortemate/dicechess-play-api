@@ -6,6 +6,7 @@ import cats.syntax.all.*
 import dicechess.play.core.*
 import dicechess.play.core.LaboratoryProtocol as Lab
 import dicechess.play.game.GameRoom
+import dicechess.play.store.FinishedGamesStore
 import dicechess.play.wire.Codecs.given
 import fs2.{Pipe, Stream}
 import io.circe.{Codec, Decoder, DecodingFailure, Encoder}
@@ -114,7 +115,8 @@ object PlayRoutes:
       registry: PlayRegistry,
       wsb: WebSocketBuilder2[IO],
       session: Option[AuthSession] = None,
-      keepAlive: FiniteDuration = DefaultKeepAlive
+      keepAlive: FiniteDuration = DefaultKeepAlive,
+      finished: FinishedGamesStore = FinishedGamesStore.empty
   ): HttpRoutes[IO] =
     HttpRoutes.of[IO]:
       case req @ POST -> Root / "games" =>
@@ -145,6 +147,14 @@ object PlayRoutes:
                 }
               })
               .flatMap(entries => Ok(LiveGamesListing.page(entries.flatten, query)))
+
+      // Recently finished games (#343): public for the reason the live listing is, and the same parameters. It MUST
+      // stay above `GET /games/{id}`, which would otherwise take `finished` for a game id and answer 404. Without a
+      // database `finished` is the empty store, so the route answers an empty page rather than being absent.
+      case req @ GET -> Root / "games" / "finished" =>
+        FinishedGamesListing.parse(req.uri.query.params) match
+          case Left(error)  => BadRequest(error)
+          case Right(query) => finished.finishedGamesPage(query).flatMap(found => Ok(FinishedGamesListing.page(found)))
 
       case GET -> Root / "games" / id =>
         registry

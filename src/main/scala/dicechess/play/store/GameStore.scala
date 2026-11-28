@@ -767,6 +767,89 @@ final case class OpponentAggregateRow(
     lastPlayedAt: java.time.Instant
 )
 
+/** One recently finished game as the public listing reads it (#343): the `game_results` row plus what the same query
+  * resolved beside it. Still storage-shaped — the external ids are here so the route can put both seats through
+  * `PublicPlayer.ofExternalId`, the one funnel that decides what a public face may show; they never reach the wire.
+  *
+  * `whiteNickname`/`blackNickname` are the CURRENT nicknames of active accounts, `None` for everyone else. The
+  * `*Before` pairs are the rating and deviation the seat carried into the game, as the rating batch stamped them:
+  * absent for a casual game, for a rated game the batch has not applied yet, and (the deviation) for a training game.
+  */
+final case class FinishedGameRow(
+    gameId: GameId,
+    whiteExternalId: String,
+    blackExternalId: String,
+    whiteNickname: Option[String],
+    blackNickname: Option[String],
+    // White-POV, as stored: 1 white won, -1 black won, 0 draw. Never absent: the listing skips rows without an outcome.
+    result: Int,
+    termination: String,
+    timeControl: String,
+    // One per turn of a side. `None` for a row written before the column existed whose archive could not answer.
+    turns: Option[Int],
+    finishedAt: java.time.Instant,
+    whiteRatingBefore: Option[Double],
+    whiteRdBefore: Option[Double],
+    blackRatingBefore: Option[Double],
+    blackRdBefore: Option[Double]
+)
+
+/** Read seam for the public listing of recently finished games (`GET /games/finished`, #343).
+  *
+  * The source is `game_results`, which only games of the main registry write — the set `GET /games` lists while they
+  * run. Laboratory games live in their own schema and never reach it. Aborted games are rows there, and are left out.
+  *
+  * Filtering, ordering and paging all happen in the database: a week of games has no bound the way the live registry
+  * has, so the window is never loaded to be cut down in memory.
+  */
+trait FinishedGamesStore:
+  /** One page of the window, newest first by `finished_at`, then by game id descending — a total order, so pages
+    * neither overlap nor skip. `total` counts every game of the window the filters keep, whatever `limit` and `offset`
+    * say.
+    */
+  def finishedGamesPage(query: FinishedGamesStore.Query): IO[FinishedGamesStore.Page]
+
+object FinishedGamesStore:
+
+  /** How far back the listing reaches, in days. The window is the server's choice; the response reports it. */
+  val WindowDays: Int = 7
+
+  /** Who sits in the game. A seat is a bot when its id is a registered bot's (`bot:team:<team>:<name>`), exactly as
+    * `PublicPlayer.ofExternalId` decides its `kind`; every other seat is a human.
+    */
+  enum Seats:
+    case All
+
+    /** At least one seat is a human. */
+    case WithHuman
+
+    /** Both seats are bots. */
+    case BotsOnly
+
+  /** How the game ended, as `game_results.result` stores it. */
+  enum Outcome(val stored: Short):
+    case WhiteWon extends Outcome(1)
+    case BlackWon extends Outcome(-1)
+    case Draw     extends Outcome(0)
+
+  /** @param search
+    *   text a seat's public name must contain, ignoring case. Plain text: the store escapes it before it becomes a
+    *   pattern, so `%` and `_` match themselves.
+    */
+  final case class Query(
+      seats: Seats = Seats.All,
+      category: Option[RatingCategory] = None,
+      search: Option[String] = None,
+      outcome: Option[Outcome] = None,
+      limit: Int = 50,
+      offset: Int = 0
+  )
+
+  final case class Page(rows: List[FinishedGameRow], total: Long)
+
+  /** Without persistence nothing was ever recorded, so the window is empty — an answer, not an absence. */
+  val empty: FinishedGamesStore = _ => IO.pure(Page(Nil, 0L))
+
 /** Persistence seam for the Glicko-2 rating batch (#119). The work queue is claim-based: a rated `game_results` row
   * with no `rating_applied_at` stamp is pending, and applying it stamps it in the SAME transaction as the rating write
   * — chosen over a `finished_at` cursor because rating updates are NOT idempotent (a cursor with overlap would re-apply

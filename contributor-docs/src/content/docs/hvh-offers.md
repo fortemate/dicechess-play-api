@@ -299,6 +299,10 @@ activation exposes `{ "phase": "aborted" }` together with the normal terminal ga
 No connection counts, joined identities, or capabilities appear here. Clients keep the board
 in a waiting state until activation. The initial join deadline is not a chess clock.
 
+From the release that implements [Games by link](../games-by-link/), a successor also carries the
+general `startup` object with `onDeadline: "forfeit_absent"` and `cancellable: false`.
+`rematchStartup` stays unchanged next to it until clients read `startup` only.
+
 Private responses always include inherited `settings`; `closed` also carries `closedReason`
 (`declined`, `cancelled`, `expired`, `technical_failure`, or `restart`). Public `closed` omits
 that reason. A successful POST can first return `starting`; poll the same source until

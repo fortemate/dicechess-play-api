@@ -101,6 +101,34 @@ object Codecs:
       Json.obj(fields*)
     }
   )
+  given Codec[JoinDeadlinePolicy] = wireNameCodec(
+    "JoinDeadlinePolicy",
+    JoinDeadlinePolicy.values.toList,
+    _.wireName
+  )
+  given Codec[PublicStartup] = Codec.from(
+    Decoder.instance { cursor =>
+      val instantDecoder =
+        Decoder.decodeString.emap(value => scala.util.Try(Instant.parse(value)).toEither.left.map(_.getMessage))
+      for
+        phase       <- cursor.downField("phase").as[PublicRematchStartupPhase]
+        onDeadline  <- cursor.downField("onDeadline").as[JoinDeadlinePolicy]
+        cancellable <- cursor.downField("cancellable").as[Boolean]
+        deadline    <- cursor
+          .downField("joinDeadlineAt")
+          .as[Option[Instant]](using Decoder.decodeOption(using instantDecoder))
+      yield PublicStartup(phase, onDeadline, cancellable, deadline)
+    },
+    Encoder.instance { startup =>
+      val fields = List(
+        Some("phase" -> startup.phase.asJson),
+        startup.joinDeadlineAt.map(at => "joinDeadlineAt" -> at.toString.asJson),
+        Some("onDeadline"  -> startup.onDeadline.asJson),
+        Some("cancellable" -> startup.cancellable.asJson)
+      ).flatten
+      Json.obj(fields*)
+    }
+  )
   given Codec[PublicPlayer] = deriveCodec
   given Codec[Players]      = deriveCodec
 
@@ -133,7 +161,8 @@ object Codecs:
     Encoder.instance(state =>
       publicGameStateDerived(state).mapObject(fields =>
         val withoutRematch = if state.rematchStartup.isDefined then fields else fields.remove("rematchStartup")
-        if state.lab.isDefined then withoutRematch else withoutRematch.remove("lab")
+        val withoutStartup = if state.startup.isDefined then withoutRematch else withoutRematch.remove("startup")
+        if state.lab.isDefined then withoutStartup else withoutStartup.remove("lab")
       )
     )
   )

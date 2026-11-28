@@ -33,7 +33,10 @@ final case class CreateGame(
     timeControl: Option[TimeControl] = None,
     variant: Option[Lab.VariantIdentity] = None,
     labProtocolVersion: Option[Int] = None,
-    rated: Option[Boolean] = None
+    rated: Option[Boolean] = None,
+    // Asks for the waiting phase of a game by link (#334): no roll and no clock until both seats have connected. The
+    // response's `startup` says whether the server granted it; a server that does not grant it starts as before.
+    awaitJoins: Option[Boolean] = None
 )
 object CreateGame:
   private val codec: Codec[CreateGame] = deriveCodec
@@ -48,7 +51,8 @@ object CreateGame:
         val withVariant  = if value.variant.isEmpty then fields.remove("variant") else fields
         val withProtocol =
           if value.labProtocolVersion.isEmpty then withVariant.remove("labProtocolVersion") else withVariant
-        if value.rated.isEmpty then withProtocol.remove("rated") else withProtocol
+        val withRated = if value.rated.isEmpty then withProtocol.remove("rated") else withProtocol
+        if value.awaitJoins.isEmpty then withRated.remove("awaitJoins") else withRated
       }
     )
   )
@@ -63,7 +67,10 @@ final case class CreatedGame(
     tokens: List[SeatToken],
     variant: Option[Lab.VariantIdentity] = None,
     labProtocolVersion: Option[Int] = None,
-    provenance: Option[Lab.Provenance] = None
+    provenance: Option[Lab.Provenance] = None,
+    // Present only when the game waits for both seats (#334). Its absence tells a client that asked for `awaitJoins`
+    // that this server started the game at once.
+    startup: Option[PublicStartup] = None
 )
 object CreatedGame:
   private val codec: Codec[CreatedGame] = deriveCodec
@@ -71,7 +78,9 @@ object CreatedGame:
     codec,
     Encoder.instance(value =>
       codec(value).mapObject { obj =>
-        if value.variant.isEmpty then obj.remove("variant").remove("labProtocolVersion").remove("provenance") else obj
+        val classic =
+          if value.variant.isEmpty then obj.remove("variant").remove("labProtocolVersion").remove("provenance") else obj
+        if value.startup.isEmpty then classic.remove("startup") else classic
       }
     )
   )

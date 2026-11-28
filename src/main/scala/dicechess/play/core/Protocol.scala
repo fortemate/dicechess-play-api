@@ -192,6 +192,29 @@ final case class PublicRematchStartup(
     joinDeadlineAt: Option[Instant] = None
 )
 
+/** What a join gate does when its deadline passes before both seats have connected (#334). */
+enum JoinDeadlinePolicy(val wireName: String):
+  /** The game ends `Aborted` whoever is connected. A game by link: nobody wins a game that was never played. */
+  case Abort extends JoinDeadlinePolicy("abort")
+
+  /** A seat that is not connected loses on time; if neither is, the game ends `Aborted`. A rematch successor. */
+  case ForfeitAbsent extends JoinDeadlinePolicy("forfeit_absent")
+
+/** The public join gate of a game that waits for both seats before its first roll (#334): a game by link created with
+  * `awaitJoins`, or a rematch successor. It shares the phase vocabulary of [[PublicRematchStartup]], which a rematch
+  * successor keeps sending unchanged next to it. Like that object it names no seat and no connection: on the board of a
+  * seat that is itself connected, `AwaitingJoins` already means that the other seat has not joined.
+  *
+  * `joinDeadlineAt` is present only while the phase is `AwaitingJoins`. `cancellable` is true only while a seated
+  * player may send `GameCommand.Abort`.
+  */
+final case class PublicStartup(
+    phase: PublicRematchStartupPhase,
+    onDeadline: JoinDeadlinePolicy,
+    cancellable: Boolean,
+    joinDeadlineAt: Option[Instant] = None
+)
+
 /** A wire-safe snapshot of a game, sufficient for a (re)joining client or bot to act. */
 final case class PublicGameState(
     version: Long,
@@ -237,7 +260,10 @@ final case class PublicGameState(
     // must treat absence or a mismatch with its bundled rules as a reason to fetch GET /games/{id}/moves.
     rulesVersion: Option[String] = None,
     // Public turn context for laboratory games. Classic state encodings omit this extension when it is absent.
-    lab: Option[LaboratoryProtocol.PublicState] = None
+    lab: Option[LaboratoryProtocol.PublicState] = None,
+    // The join gate of a game that waits for both seats (#334): a game by link created with `awaitJoins`, or a rematch
+    // successor. Omitted from the encoding when absent, so ordinary games keep their exact wire shape.
+    startup: Option[PublicStartup] = None
 )
 
 /** The full legal-move tree for a game's pending roll, served by `GET /games/{id}/moves` — never capped, unlike the
@@ -272,6 +298,9 @@ enum GameCommand:
   // submit (or a short grace elapses, after which a missing seat falls back to its external id).
   case SubmitSeed(seed: String)
   case Resign
+  // Cancel a game that is still waiting for both seats (#334): accepted from either seat while the public
+  // `startup.cancellable` is true, and the game then ends `Aborted`. Refused in every other state.
+  case Abort
   case RespondDraw(accept: Boolean)
   case ArmDrawOffer(armed: Boolean)
 

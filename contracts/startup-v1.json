@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "createRequest": {
+    "white": "11111111-1111-4111-8111-111111111111",
+    "black": "11111111-1111-4111-8111-111111111111",
+    "timeControl": {
+      "Fischer": {
+        "initialSeconds": 600,
+        "incrementSeconds": 10
+      }
+    },
+    "awaitJoins": true
+  },
+  "createdWaiting": {
+    "gameId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    "commit": "example-commit",
+    "tokens": [
+      {
+        "seat": "White",
+        "token": "example-white-capability"
+      },
+      {
+        "seat": "Black",
+        "token": "example-black-capability"
+      }
+    ],
+    "startup": {
+      "phase": "awaiting_joins",
+      "joinDeadlineAt": "2026-11-28T12:10:00Z",
+      "onDeadline": "abort",
+      "cancellable": true
+    }
+  },
+  "createdStarted": {
+    "gameId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    "commit": "example-commit",
+    "tokens": [
+      {
+        "seat": "White",
+        "token": "example-white-capability"
+      },
+      {
+        "seat": "Black",
+        "token": "example-black-capability"
+      }
+    ]
+  },
+  "invitationAwaiting": {
+    "phase": "awaiting_joins",
+    "joinDeadlineAt": "2026-11-28T12:10:00Z",
+    "onDeadline": "abort",
+    "cancellable": true
+  },
+  "invitationActive": {
+    "phase": "active",
+    "onDeadline": "abort",
+    "cancellable": false
+  },
+  "invitationAborted": {
+    "phase": "aborted",
+    "onDeadline": "abort",
+    "cancellable": false
+  },
+  "rematchAwaiting": {
+    "phase": "awaiting_joins",
+    "joinDeadlineAt": "2026-11-28T12:00:15Z",
+    "onDeadline": "forfeit_absent",
+    "cancellable": false
+  },
+  "rematchActive": {
+    "phase": "active",
+    "onDeadline": "forfeit_absent",
+    "cancellable": false
+  },
+  "abortCommand": {
+    "Abort": {}
+  }
+}

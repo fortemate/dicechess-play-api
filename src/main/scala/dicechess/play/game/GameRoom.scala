@@ -1441,11 +1441,6 @@ object GameRoom:
       confirms: (GameSnapshot, RematchStartup) => IO[Boolean] = (_, _) => IO.pure(false)
   )
 
-  /** Asks [[create]] for a game by link that waits for both seats (#334): how long the wait may last from creation, and
-    * the clock the deadline is read from — injectable for tests, exactly like [[InitialJoinGate.now]].
-    */
-  final case class InvitationSettings(joinWindow: FiniteDuration, now: IO[Instant] = IO.realTimeInstant)
-
   /** The join gate of a game by link. Unlike a rematch's, its writes are the game's own snapshots, which carry the gate
     * (`GameSnapshot.invitation`), so the ordinary store and the ordinary restart recovery serve it.
     */
@@ -1544,7 +1539,10 @@ object GameRoom:
       disconnectGrace: FiniteDuration = DefaultDisconnectGrace,
       seedGrace: FiniteDuration = DefaultSeedGrace,
       maxInlinePaths: Int = DefaultMaxInlineTurnPaths,
-      drawReofferTurns: Int = DefaultDrawReofferTurns
+      drawReofferTurns: Int = DefaultDrawReofferTurns,
+      // The wall clock a game by link reads its join deadline from (#334). Tests inject a controllable one, like the
+      // rematch gate's `InitialJoinGate.now`.
+      wallClock: IO[Instant] = IO.realTimeInstant
   )
   object RoomTuning:
     val Default: RoomTuning = RoomTuning()
@@ -1567,7 +1565,10 @@ object GameRoom:
       // two consistent (`rated == classification.rated`).
       ratedRequested: Boolean = false,
       ratingDomain: RatingDomain = RatingDomain.Casual,
-      ratingPolicyVersion: Int = 0
+      ratingPolicyVersion: Int = 0,
+      // A game by link that waits for both seats before its first roll (#334): how long the wait may last from
+      // creation. `None` for every other game, which starts at once.
+      joinWindow: Option[FiniteDuration] = None
   )
   object GameConfig:
     val Default: GameConfig = GameConfig()
@@ -1891,8 +1892,7 @@ object GameRoom:
       config: GameConfig = GameConfig.Default,
       metadata: SeatMetadata = SeatMetadata.Empty,
       tuning: RoomTuning = RoomTuning.Default,
-      persistence: RoomPersistence = RoomPersistence.Ephemeral,
-      invitation: Option[InvitationSettings] = None
+      persistence: RoomPersistence = RoomPersistence.Ephemeral
   ): IO[Either[String, GameRoom]] =
     EngineOps.parse(config.initialDfen) match
       case Left(error)   => IO.pure(Left(error))
@@ -1901,12 +1901,12 @@ object GameRoom:
           for
             createdAt <- IO.realTime
             // Whole milliseconds, as the snapshot stores it: a resumed game must publish the very same deadline.
-            gate <- invitation.traverse(settings =>
-              settings.now.map(at =>
+            gate <- config.joinWindow.traverse(window =>
+              tuning.wallClock.map(at =>
                 invitationGate(
-                  at.plusNanos(settings.joinWindow.toNanos).truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
+                  at.plusNanos(window.toNanos).truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
                   persistence,
-                  settings.now
+                  tuning.wallClock
                 )
               )
             )
@@ -1963,9 +1963,7 @@ object GameRoom:
       persistence: RoomPersistence = RoomPersistence.Ephemeral,
       initialJoin: Option[InitialJoinGate] = None,
       // Display-only metadata: ordinary restart recovery must not reintroduce the initial-join gate.
-      resumedActiveRematch: Boolean = false,
-      // The clock a resumed game by link reads its join deadline from (#334); injectable for tests.
-      invitationClock: IO[Instant] = IO.realTimeInstant
+      resumedActiveRematch: Boolean = false
   ): IO[Either[String, GameRoom]] =
     if (snapshot.lab.isDefined || snapshot.effectiveVariant != Lab.Classic) && initialJoin.isEmpty then
       IO.pure(Left("laboratory recovery requires the isolated room factory"))
@@ -1985,7 +1983,7 @@ object GameRoom:
         invitation
           .filter(_.phase == RematchStartupPhase.AwaitingJoins)
           .flatMap(_ => invitationDeadline)
-          .map(invitationGate(_, persistence, invitationClock))
+          .map(invitationGate(_, persistence, tuning.wallClock))
       )
       EngineOps.parse(snapshot.dfen) match
         case Left(error)   => IO.pure(Left(s"corrupt snapshot dfen: $error"))

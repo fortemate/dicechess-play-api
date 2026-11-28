@@ -63,6 +63,30 @@ class GamesByLinkRoutesSuite extends munit.CatsEffectSuite:
       .map(txt => decode[GameEvent](txt).toOption)
       .unNone
 
+  /** Cancel over the socket, then read until the game is over. `Abort` goes out only once the board has its first
+    * snapshot: sent earlier, the room can end the game before this socket subscribes, and the socket then sees the end
+    * only as a terminal snapshot — which is why both forms count as the outcome.
+    */
+  private def cancel(conn: WSConnectionHighLevel[IO]): IO[GameOver] =
+    events(conn)
+      .evalTap {
+        case GameEvent.Snapshot(_, state, _) if state.status == GameStatus.Active =>
+          conn.send(WSFrame.Text((GameCommand.Abort: GameCommand).asJson.noSpaces))
+        case _ => IO.unit
+      }
+      .collectFirst(Function.unlift(terminalOf))
+      .compile
+      .lastOrError
+      .timeoutTo(10.seconds, IO.raiseError(RuntimeException("the game did not end after Abort")))
+
+  private def terminalOf(event: GameEvent): Option[GameOver] = event match
+    case GameEvent.GameEnded(_, over, _, _) => Some(over)
+    case GameEvent.Snapshot(_, state, _)    =>
+      state.status match
+        case GameStatus.Ended(over) => Some(over)
+        case GameStatus.Active      => None
+    case _ => None
+
   private def listed(s: Stack, gameId: String): IO[Boolean] =
     s.http.expect[LiveGames](s.httpBase / "games").map(_.games.exists(_.gameId == gameId))
 
@@ -109,15 +133,8 @@ class GamesByLinkRoutesSuite extends munit.CatsEffectSuite:
     stack().use: s =>
       for
         created <- s.http.expect[CreatedGame](POST(waitingRequest(), s.httpBase / "games"))
-        ended   <- s.ws.connectHighLevel(WSRequest(seatUri(s, created, Seat.White))).use { conn =>
-          conn.send(WSFrame.Text((GameCommand.Abort: GameCommand).asJson.noSpaces)) *>
-            events(conn)
-              .collectFirst { case e: GameEvent.GameEnded => e.over }
-              .compile
-              .lastOrError
-              .timeoutTo(10.seconds, IO.raiseError(RuntimeException("no GameEnded after Abort")))
-        }
-        gone <- s.http
+        ended   <- s.ws.connectHighLevel(WSRequest(seatUri(s, created, Seat.White))).use(cancel)
+        gone    <- s.http
           .status(GET(s.httpBase / "games" / created.gameId))
           .iterateUntil(_ == Status.NotFound)
           .timeoutTo(10.seconds, IO.raiseError(RuntimeException("the cancelled game was never evicted")))
@@ -146,11 +163,8 @@ class GamesByLinkRoutesSuite extends munit.CatsEffectSuite:
       for
         created <- s.http.expect[CreatedGame](POST(waitingRequest(), s.httpBase / "games"))
         refused <- s.http.status(POST(waitingRequest(), s.httpBase / "games"))
-        _       <- s.ws.connectHighLevel(WSRequest(seatUri(s, created, Seat.White))).use { conn =>
-          conn.send(WSFrame.Text((GameCommand.Abort: GameCommand).asJson.noSpaces)) *>
-            events(conn).collectFirst { case e: GameEvent.GameEnded => e }.compile.lastOrError.timeout(10.seconds)
-        }
-        again <- s.http
+        _       <- s.ws.connectHighLevel(WSRequest(seatUri(s, created, Seat.White))).use(cancel)
+        again   <- s.http
           .status(POST(waitingRequest(), s.httpBase / "games"))
           .iterateUntil(_ == Status.Created)
           .timeoutTo(10.seconds, IO.raiseError(RuntimeException("the slot was never freed")))

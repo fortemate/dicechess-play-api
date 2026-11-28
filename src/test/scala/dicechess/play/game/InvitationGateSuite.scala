@@ -11,9 +11,9 @@ import munit.CatsEffectSuite
 import java.time.Instant
 import scala.concurrent.duration.*
 
-/** The waiting phase of a game by link (#334): created with `InvitationSettings`, the room holds its first roll and
-  * every clock until both seats have connected, ends `Aborted` at its deadline whoever is connected, and can be
-  * cancelled with `Abort` while it waits. The deadline is read from an injected clock, as `RematchJoinSuite` does.
+/** The waiting phase of a game by link (#334): created with a `joinWindow`, the room holds its first roll and every
+  * clock until both seats have connected, ends `Aborted` at its deadline whoever is connected, and can be cancelled
+  * with `Abort` while it waits. The deadline is read from an injected clock, as `RematchJoinSuite` does.
   */
 class InvitationGateSuite extends CatsEffectSuite:
   private val epoch    = Instant.parse("2026-11-28T12:00:00Z")
@@ -21,7 +21,6 @@ class InvitationGateSuite extends CatsEffectSuite:
   private val deadline = epoch.plusSeconds(window.toSeconds)
   private val creator  = Principal.Guest("11111111-1111-4111-8111-111111111111")
   private val control  = TimeControl.SuddenDeath(60)
-  private val tuning   = GameRoom.RoomTuning(seedGrace = 20.millis, disconnectGrace = 20.millis)
   private val aborted  = GameOver(GameResult.Draw, Termination.Aborted)
 
   private val waiting = PublicStartup(
@@ -30,6 +29,9 @@ class InvitationGateSuite extends CatsEffectSuite:
     cancellable = true,
     Some(deadline)
   )
+
+  private def tuning(time: Ref[IO, Instant]): GameRoom.RoomTuning =
+    GameRoom.RoomTuning(seedGrace = 20.millis, disconnectGrace = 20.millis, wallClock = time.get)
 
   private def dice: IO[DiceSource] =
     IO.fromEither(DiceSource.fromHexSeed("a" * 64).leftMap(new RuntimeException(_)))
@@ -45,10 +47,9 @@ class InvitationGateSuite extends CatsEffectSuite:
           GameRoom.create(
             Map(Seat.White -> creator, Seat.Black -> creator),
             source,
-            config = GameRoom.GameConfig(timeControl = control),
-            tuning = tuning,
-            persistence = GameRoom.RoomPersistence(save = snapshot => saves.update(_ :+ snapshot)),
-            invitation = Option.when(invitation)(GameRoom.InvitationSettings(window, time.get))
+            config = GameRoom.GameConfig(timeControl = control, joinWindow = Option.when(invitation)(window)),
+            tuning = tuning(time),
+            persistence = GameRoom.RoomPersistence(save = snapshot => saves.update(_ :+ snapshot))
           )
         )
       yield Fixture(made.toOption.get, time, saves)
@@ -58,7 +59,7 @@ class InvitationGateSuite extends CatsEffectSuite:
     Resource.make(
       dice.flatMap(source =>
         GameRoom
-          .restore(snapshot, source, tuning = tuning, invitationClock = time.get)
+          .restore(snapshot, source, tuning = tuning(time))
           .map(_.toOption.get)
       )
     )(_.abort)

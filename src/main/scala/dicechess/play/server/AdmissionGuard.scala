@@ -125,15 +125,14 @@ final class AdmissionGuard private (
       timeControl: TimeControl,
       origin: GameOrigin,
       requestedRated: Boolean = false,
-      ladder: Boolean = false,
-      invitation: Option[GameRoom.InvitationSettings] = None
+      ladder: Boolean = false
   ): IO[Either[AdmissionError, (GameId, GameRoom)]] =
     admit[GameRoom](
       List(white, black),
       origin.admissionPurpose,
       compensate = (gameId: GameId, _: GameRoom) => registry.abortAndDeregister(gameId)
     ): _ =>
-      registry.createRoomInternal(white, black, timeControl, origin, requestedRated, ladder, invitation)
+      registry.createRoomInternal(white, black, timeControl, origin, requestedRated, ladder)
 
   /** Advisory check: whether `principal` would currently be admitted for `purpose`. */
   def admits(principal: Principal, purpose: AdmissionPurpose): IO[Boolean] =

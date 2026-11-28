@@ -3332,8 +3332,9 @@ final class PgGameStore private (
 
   // ── FinishedGamesStore (#343) ─────────────────────────────────────────────
 
-  /** See [[FinishedGamesStore.finishedGamesPage]]. The count and the page are read in one transaction; `limit = 0` asks
-    * for the count alone and skips the page read.
+  /** See [[FinishedGamesStore.finishedGamesPage]]. The count and the page are read from ONE snapshot (`REPEATABLE
+    * READ`, read only): under the default `READ COMMITTED` each statement sees its own, so a game saved between the two
+    * would be on the page and missing from `total`. `limit = 0` asks for the count alone and skips the page read.
     */
   def finishedGamesPage(query: FinishedGamesStore.Query): IO[FinishedGamesStore.Page] =
     val rows =
@@ -3343,8 +3344,11 @@ final class PgGameStore private (
           .query[PgGameStore.FinishedListingTuple]
           .to[List]
           .map(_.flatMap(PgGameStore.finishedGameRow))
-    (finishedGamesCountFragment(query).query[Long].unique, rows)
-      .mapN((total, page) => FinishedGamesStore.Page(page, total))
+    (
+      sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY".update.run,
+      finishedGamesCountFragment(query).query[Long].unique,
+      rows
+    ).mapN((_, total, page) => FinishedGamesStore.Page(page, total))
       .transact(xa)
       .timeout(SaveTimeout)
 

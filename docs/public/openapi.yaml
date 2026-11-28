@@ -615,7 +615,8 @@ paths:
       summary: List recently finished games (public)
       description: >
         The games that ended within the last windowDays days, with both seats' public faces,
-        newest first (finishedAt desc, then gameId desc — a total order), one page at a time. It
+        newest first (finishedAt desc, then gameId desc — a total order, stable while the
+        filtered listing does not change), one page at a time. It
         lists the games GET /games showed while they ran; technically aborted games are left
         out. Filters combine with AND. Unknown parameters are ignored. Without a database the
         listing is empty.
@@ -2895,7 +2896,11 @@ components:
       description: A participant's public, spectator-safe face — never a raw id.
       properties:
         kind: { type: string, enum: [Bot, Human] }
-        name: { type: [string, 'null'], description: Team-qualified bot name, or null for a human. }
+        name:
+          type: [string, 'null']
+          description: >
+            A bot's team-qualified name or a registered player's nickname. Null for a guest and
+            for an account that no longer resolves.
         rating:
           type: [number, 'null']
           description: >

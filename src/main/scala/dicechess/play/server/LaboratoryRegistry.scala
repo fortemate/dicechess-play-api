@@ -80,7 +80,8 @@ final class LaboratoryRegistry private (
       timeControl: TimeControl,
       variant: Option[VariantIdentity],
       protocolVersion: Option[Int],
-      requestedRated: Boolean
+      requestedRated: Boolean,
+      @scala.annotation.unused awaitJoins: Boolean
   ): IO[Either[String, (GameId, GameRoom)]] =
     val modeError =
       if !admissionOpen then Some("laboratory room admission is closed")

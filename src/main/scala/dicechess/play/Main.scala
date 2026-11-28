@@ -154,7 +154,20 @@ object Main extends IOApp.Simple:
       pgStore: Option[PgGameStore],
       maxInlinePaths: Int = maxInlineTurnPathsFrom(sys.env.get("PLAY_MAX_INLINE_TURN_PATHS"))
   ): IO[GameRegistry] =
+    // The bounds of games by link that wait for both seats (#334). An invalid value stops the boot here, before any
+    // game exists, rather than shipping a limit nobody configured.
+    IO.fromEither(GameRegistry.Invitations.fromEnv(sys.env).leftMap(new IllegalArgumentException(_)))
+      .flatMap: invitations =>
+        registryWith(store, pgStore, maxInlinePaths, invitations)
+
+  private def registryWith(
+      store: GameStore,
+      pgStore: Option[PgGameStore],
+      maxInlinePaths: Int,
+      invitations: GameRegistry.Invitations
+  ): IO[GameRegistry] =
     GameRegistry.create(
+      invitations = invitations,
       // Which eligibility matrix new games are classified under (#146): `legacy` unless `RATING_POLICY=matrix`. Read
       // once at boot and logged by `serve`, so an operator can see which population a deployment is producing.
       ratingPolicy = RatingPolicy.fromEnv,

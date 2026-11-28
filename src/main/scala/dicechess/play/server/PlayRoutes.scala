@@ -142,7 +142,10 @@ object PlayRoutes:
             registry.list
               .flatMap(_.traverse { (id, room) =>
                 room.snapshot.map { s =>
-                  Option.when(s.status == GameStatus.Active):
+                  // A game still waiting for both seats (#334) is not being played: no moves to watch, so it stays
+                  // off the Arena list, the live counter and the featured game, whichever kind of gate holds it.
+                  val waiting = s.startup.exists(_.phase == PublicRematchStartupPhase.AwaitingJoins)
+                  Option.when(s.status == GameStatus.Active && !waiting):
                     LiveGame(
                       id.value,
                       s.players,
@@ -292,9 +295,12 @@ object PlayRoutes:
                     body.timeControl.getOrElse(TimeControl.Default),
                     body.variant,
                     body.labProtocolVersion,
-                    body.rated.getOrElse(false)
+                    body.rated.getOrElse(false),
+                    body.awaitJoins.getOrElse(false)
                   )
                   .flatMap:
+                    case Left(PlayRegistry.TooManyOpenInvitations) =>
+                      TooManyRequests(PlayRegistry.TooManyOpenInvitations)
                     case Left(error)       => BadRequest(error)
                     case Right((id, room)) =>
                       val tokens = room.joinTokens.toList.map((seat, token) => SeatToken(seat, token))
@@ -306,7 +312,10 @@ object PlayRoutes:
                             tokens,
                             snapshot.lab.map(_.variant),
                             snapshot.lab.map(_.protocolVersion),
-                            snapshot.lab.map(_.provenance)
+                            snapshot.lab.map(_.provenance),
+                            // Present only when the game waits for both seats (#334); a client that asked for the
+                            // wait and finds no `startup` here is talking to a game that has already started.
+                            snapshot.startup
                           )
                         )
                       )

@@ -9,6 +9,7 @@ import dicechess.play.core.LaboratoryProtocol as Lab
 import dicechess.play.dice.DiceSource
 import dicechess.play.store.{
   GameSnapshot,
+  InvitationGate,
   LaboratoryStorage,
   TurnRecord,
   RematchStartup,
@@ -507,7 +508,8 @@ final class GameRoom private (
     }
 
   private def initialJoinOutcome(s: Session, counts: Map[Seat, Int]): GameOver =
-    if s.lab.isDefined then GameOver(GameResult.Draw, Termination.Aborted)
+    // A game by link that never started has no winner, whoever is connected (#334, the `abort` deadline policy).
+    if s.lab.isDefined || s.invitation then GameOver(GameResult.Draw, Termination.Aborted)
     else
       Set(Seat.White, Seat.Black).filter(counts.getOrElse(_, 0) > 0).toList match
         case seat :: Nil => GameOver(GameResult.Win(seat.side.get), Termination.Timeout)
@@ -540,6 +542,9 @@ final class GameRoom private (
 
   /** A cheap, non-blocking peek at whether the game has ended yet — unlike `result`, never awaits. */
   def hasEnded: IO[Boolean] = stateRef.get.map(_.ended)
+
+  /** Whether this is a game by link still waiting for both seats (#334) — what the open-invitation limit counts. */
+  def awaitingInvitation: IO[Boolean] = stateRef.get.map(s => s.invitation && s.awaitingJoins && !s.ended)
 
   /** Who is seated where. */
   def seating: IO[Map[Seat, Principal]] = stateRef.get.map(_.players)
@@ -1023,7 +1028,11 @@ final class GameRoom private (
       pendingDrawOffer = s.pendingDrawOffer,
       lastDrawOfferer = s.lastDrawOfferer,
       variant = Option.when(s.lab.isDefined)(Lab.TwoPairs),
-      lab = s.lab
+      lab = s.lab,
+      invitation = Option
+        .when(s.invitation)((s.rematchStartup, s.rematchJoinDeadline).tupled)
+        .flatten
+        .map((gate, deadline) => InvitationGate(gate.phase, deadline.toEpochMilli))
     )
 
   /** Roll for the side to move; publish the roll; auto-pass while there is no legal move. The turn's legal paths are
@@ -1209,7 +1218,8 @@ final class GameRoom private (
         case GameStatus.Ended(_) => answer(reply, TurnVerdict.Refused(GameOverReason)).as(s)
         case GameStatus.Active
             if s.awaitingJoins && !command.isInstanceOf[GameCommand.SubmitSeed] &&
-              !(s.lab.isDefined && command == GameCommand.Resign) =>
+              !(s.lab.isDefined && command == GameCommand.Resign) &&
+              !(s.invitation && command == GameCommand.Abort) =>
           answer(reply, TurnVerdict.Refused("waiting for both players")).as(s)
         case GameStatus.Active =>
           command match
@@ -1220,9 +1230,18 @@ final class GameRoom private (
             case GameCommand.SubmitTurn(_, _) if s.lab.isDefined =>
               answer(reply, TurnVerdict.Refused("use a versioned LabCommand")).as(s)
             case GameCommand.SubmitTurn(uci, offerDraw) => handleSubmitTurn(s, seat, uci, offerDraw, receivedAt, reply)
-            // Part of the vocabulary since the #334 contract; no game is cancellable until the waiting phase of a game
-            // by link exists, so it is refused like any command that does not apply.
-            case GameCommand.Abort => answer(reply, TurnVerdict.Refused(NotCancellable)).as(s)
+            case GameCommand.Abort                      => handleAbort(s, seat, reply)
+
+  /** Cancel a game by link that is still waiting for both seats (#334). Either seat may: until the link is redeemed
+    * both seats belong to the creator, so the room cannot single the creator out, and nobody loses a result by it. The
+    * game ends `Aborted` through the ordinary end path, so it moves no rating and leaves no archived replay. Anything
+    * else — a started game, a rematch, a spectator — is refused.
+    */
+  private def handleAbort(s: Session, seat: Seat, reply: Option[Deferred[IO, TurnVerdict]]): IO[Session] =
+    if s.invitation && s.awaitingJoins && seat.side.isDefined then
+      endGame(s, GameOver(GameResult.Draw, Termination.Aborted))
+        .flatTap(next => answer(reply, TurnVerdict.Applied(next.version)))
+    else answer(reply, TurnVerdict.Refused(NotCancellable)).as(s)
 
   private def handleResign(
       s: Session,
@@ -1421,6 +1440,22 @@ object GameRoom:
       now: IO[Instant] = IO.realTimeInstant,
       confirms: (GameSnapshot, RematchStartup) => IO[Boolean] = (_, _) => IO.pure(false)
   )
+
+  /** Asks [[create]] for a game by link that waits for both seats (#334): how long the wait may last from creation, and
+    * the clock the deadline is read from — injectable for tests, exactly like [[InitialJoinGate.now]].
+    */
+  final case class InvitationSettings(joinWindow: FiniteDuration, now: IO[Instant] = IO.realTimeInstant)
+
+  /** The join gate of a game by link. Unlike a rematch's, its writes are the game's own snapshots, which carry the gate
+    * (`GameSnapshot.invitation`), so the ordinary store and the ordinary restart recovery serve it.
+    */
+  private def invitationGate(deadline: Instant, persistence: RoomPersistence, now: IO[Instant]): InitialJoinGate =
+    InitialJoinGate(
+      deadline,
+      RematchStartup(RematchStartupPhase.AwaitingJoins, Set.empty, None),
+      (snapshot, _) => persistence.save(snapshot),
+      now
+    )
 
   /** Whether `seat` may be rebound to `claimer` (#285).
     *
@@ -1703,6 +1738,10 @@ object GameRoom:
       rematchStartup: Option[RematchStartup] = None,
       rematchJoinDeadline: Option[Instant] = None,
       resumedActiveRematch: Boolean = false,
+      // A game by link created with `awaitJoins` (#334). It reuses the rematch gate (`rematchStartup`, `rematchJoinDeadline`,
+      // the presence leases) but publishes only the general `startup`, ends `Aborted` at its deadline whoever is
+      // connected, and may be cancelled with `Abort` while it waits.
+      invitation: Boolean = false,
       lab: Option[LaboratoryStorage.State] = None,
       labActivityAt: Option[FiniteDuration] = None
   ):
@@ -1786,8 +1825,8 @@ object GameRoom:
       val (revealed, seeds) = status match
         case GameStatus.Ended(_) if lab.forall(_.fairnessRevealed) => (Some(dice.reveal), Some(clientSeedsRevealed))
         case _                                                     => (None, None)
-      val activeSt      = EngineOps.activeSeat(state)
-      val publicRematch = rematchStartup
+      val activeSt     = EngineOps.activeSeat(state)
+      val startupPhase = rematchStartup
         .filter(_ => lab.isEmpty)
         .map { startup =>
           PublicRematchStartup(
@@ -1799,6 +1838,13 @@ object GameRoom:
           )
         }
         .orElse(Option.when(resumedActiveRematch)(PublicRematchStartup(PublicRematchStartupPhase.Active)))
+      // `rematchStartup` stays a rematch-only field; the general `startup` (#334) is published for both kinds of gate.
+      val publicRematch = startupPhase.filter(_ => !invitation)
+      val publicStartup = startupPhase.map { gate =>
+        val waiting = gate.phase == PublicRematchStartupPhase.AwaitingJoins
+        if invitation then PublicStartup(gate.phase, JoinDeadlinePolicy.Abort, waiting && !ended, gate.joinDeadlineAt)
+        else PublicStartup(gate.phase, JoinDeadlinePolicy.ForfeitAbsent, cancellable = false, gate.joinDeadlineAt)
+      }
       PublicGameState(
         version,
         EngineOps.serialize(state),
@@ -1829,7 +1875,8 @@ object GameRoom:
         ),
         publicRematch,
         rulesVersion = Some(RulesVersion.value),
-        lab = lab.map(_ => LaboratoryTurns.publicState(this))
+        lab = lab.map(_ => LaboratoryTurns.publicState(this)),
+        startup = publicStartup
       )
 
     /** The pair of client seeds actually folded into the dice, for the end-of-game reveal. */
@@ -1844,7 +1891,8 @@ object GameRoom:
       config: GameConfig = GameConfig.Default,
       metadata: SeatMetadata = SeatMetadata.Empty,
       tuning: RoomTuning = RoomTuning.Default,
-      persistence: RoomPersistence = RoomPersistence.Ephemeral
+      persistence: RoomPersistence = RoomPersistence.Ephemeral,
+      invitation: Option[InvitationSettings] = None
   ): IO[Either[String, GameRoom]] =
     EngineOps.parse(config.initialDfen) match
       case Left(error)   => IO.pure(Left(error))
@@ -1852,6 +1900,16 @@ object GameRoom:
         IO.uncancelable: poll =>
           for
             createdAt <- IO.realTime
+            // Whole milliseconds, as the snapshot stores it: a resumed game must publish the very same deadline.
+            gate <- invitation.traverse(settings =>
+              settings.now.map(at =>
+                invitationGate(
+                  at.plusNanos(settings.joinWindow.toNanos).truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
+                  persistence,
+                  settings.now
+                )
+              )
+            )
             session0 = Session(
               state0,
               0L,
@@ -1871,14 +1929,18 @@ object GameRoom:
               ratingPolicyVersion = Some(config.ratingPolicyVersion),
               remaining = initialRemaining(config.timeControl, players.keys),
               createdAtEpochMs = Some(createdAt.toMillis),
-              drawReofferTurns = tuning.drawReofferTurns
+              drawReofferTurns = tuning.drawReofferTurns,
+              rematchStartup = gate.map(_.startup),
+              rematchJoinDeadline = gate.map(_.deadline),
+              invitation = gate.isDefined
             )
             seatTokens <- mintTokens(players.keys)
             room       <- build(
               session0,
               seatTokens,
               tuning,
-              persistence
+              persistence,
+              gate
             )
             // Unlike later snapshots, the creation row is fail-closed in EVERY mode: returning a room whose seat tokens
             // and dice commitment were never durable would make a successful admission impossible to resume after a
@@ -1901,11 +1963,30 @@ object GameRoom:
       persistence: RoomPersistence = RoomPersistence.Ephemeral,
       initialJoin: Option[InitialJoinGate] = None,
       // Display-only metadata: ordinary restart recovery must not reintroduce the initial-join gate.
-      resumedActiveRematch: Boolean = false
+      resumedActiveRematch: Boolean = false,
+      // The clock a resumed game by link reads its join deadline from (#334); injectable for tests.
+      invitationClock: IO[Instant] = IO.realTimeInstant
   ): IO[Either[String, GameRoom]] =
     if (snapshot.lab.isDefined || snapshot.effectiveVariant != Lab.Classic) && initialJoin.isEmpty then
       IO.pure(Left("laboratory recovery requires the isolated room factory"))
     else
+      // A game by link resumes its own gate from the snapshot (#334): still waiting means the gate is reinstalled with
+      // the ORIGINAL deadline, which never moves — a deadline that passed while the server was down aborts the game on
+      // the room's first step. An ended game can never be waiting, whatever an older write may say.
+      val invitation = snapshot.invitation
+        .filter(_ => initialJoin.isEmpty)
+        .map(gate =>
+          if snapshot.ended && gate.phase == RematchStartupPhase.AwaitingJoins then
+            gate.copy(phase = RematchStartupPhase.Aborted)
+          else gate
+        )
+      val invitationDeadline = invitation.map(gate => Instant.ofEpochMilli(gate.joinDeadlineAtEpochMs))
+      val gate               = initialJoin.orElse(
+        invitation
+          .filter(_.phase == RematchStartupPhase.AwaitingJoins)
+          .flatMap(_ => invitationDeadline)
+          .map(invitationGate(_, persistence, invitationClock))
+      )
       EngineOps.parse(snapshot.dfen) match
         case Left(error)   => IO.pure(Left(s"corrupt snapshot dfen: $error"))
         case Right(state0) =>
@@ -1948,9 +2029,12 @@ object GameRoom:
                 pendingDrawOffer = snapshot.pendingDrawOffer,
                 lastDrawOfferer = snapshot.lastDrawOfferer,
                 drawReofferTurns = tuning.drawReofferTurns,
-                rematchStartup = initialJoin.map(_.startup),
-                rematchJoinDeadline = initialJoin.map(_.deadline),
+                rematchStartup = initialJoin
+                  .map(_.startup)
+                  .orElse(invitation.map(gate => RematchStartup(gate.phase, Set.empty, None))),
+                rematchJoinDeadline = initialJoin.map(_.deadline).orElse(invitationDeadline),
                 resumedActiveRematch = resumedActiveRematch,
+                invitation = invitation.isDefined,
                 lab = snapshot.lab,
                 labActivityAt = restoredLabActivity(snapshot, state0, now, tuning.idleCheck)
               )
@@ -1959,7 +2043,7 @@ object GameRoom:
                 snapshot.seatTokens,
                 tuning,
                 persistence,
-                initialJoin
+                gate
               )
                 .flatTap(room => startRestoredRoom(room, snapshot.status))
                 .map(Right(_))
@@ -2091,7 +2175,7 @@ object GameRoom:
       seatTokens: Map[Seat, String],
       tuning: RoomTuning,
       persistence: RoomPersistence,
-      initialJoin: Option[InitialJoinGate] = None
+      initialJoin: Option[InitialJoinGate]
   ): IO[GameRoom] =
     for
       ref         <- Ref.of[IO, Session](session0)

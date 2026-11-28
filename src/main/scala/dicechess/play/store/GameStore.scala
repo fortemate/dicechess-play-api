@@ -92,7 +92,10 @@ final case class GameSnapshot(
     // The seat that last offered a draw, for the alternation anti-spam rule (#327).
     lastDrawOfferer: Option[Seat] = None,
     variant: Option[LaboratoryProtocol.VariantIdentity] = None,
-    lab: Option[LaboratoryStorage.State] = None
+    lab: Option[LaboratoryStorage.State] = None,
+    // The join gate of a game by link created with `awaitJoins` (#334). Absent for every other game, and omitted from
+    // the stored JSON then, so their snapshots keep their exact shape.
+    invitation: Option[InvitationGate] = None
 ):
   /** Absence is resolved only by this known legacy storage shape, never by a new laboratory creation request. */
   def effectiveVariant: LaboratoryProtocol.VariantIdentity = variant.getOrElse(LaboratoryProtocol.Classic)
@@ -149,11 +152,34 @@ object GameSnapshot:
       Encoder.instance(s =>
         snapshotCodec(s).mapObject { obj =>
           val withVariant = if s.variant.isEmpty then obj.remove("variant") else obj
-          if s.lab.isEmpty then withVariant.remove("lab") else withVariant
+          val withLab     = if s.lab.isEmpty then withVariant.remove("lab") else withVariant
+          if s.invitation.isEmpty then withLab.remove("invitation") else withLab
         }
       )
     )
   )(LaboratoryStorage.validateSnapshot)
+
+/** The join gate of a game by link (#334), stored with the game so that a restart resumes the wait with its original
+  * deadline, which never moves. `phase` is `AwaitingJoins` until both seats have connected, then `Active`; a game that
+  * ends while still waiting records `Aborted`.
+  */
+final case class InvitationGate(phase: RematchStartupPhase, joinDeadlineAtEpochMs: Long)
+
+object InvitationGate:
+  given Codec[InvitationGate] = Codec.from(
+    Decoder.instance(c =>
+      for
+        stored <- c.get[String]("phase")
+        phase  <- RematchStartupPhase.values
+          .find(_.stored == stored)
+          .toRight(io.circe.DecodingFailure(s"invalid invitation phase: $stored", c.history))
+        deadline <- c.get[Long]("joinDeadlineAtEpochMs")
+      yield InvitationGate(phase, deadline)
+    ),
+    Encoder.instance(gate =>
+      Json.obj("phase" -> gate.phase.stored.asJson, "joinDeadlineAtEpochMs" -> gate.joinDeadlineAtEpochMs.asJson)
+    )
+  )
 
 /** Persistence seam for game snapshots. `save` upserts by game id; `loadActive` returns every game to resume on boot.
   */

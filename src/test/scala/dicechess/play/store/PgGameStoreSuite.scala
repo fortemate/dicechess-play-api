@@ -3330,6 +3330,49 @@ class PgGameStoreSuite extends CatsEffectSuite with TestContainerForAll:
       }
     }
 
+  test("a game by link still waiting survives a crash with its original deadline; cancelling it archives nothing"):
+    withContainers { pg =>
+      store(pg).use { db =>
+        val creator = Principal.Guest(s"invitation-${UUID.randomUUID()}")
+        for
+          // Before the crash: a game by link (#334), created waiting, whose friend has not come yet.
+          registry1 <- GameRegistry.create(store = db)
+          created   <- registry1.createFriend(
+            creator,
+            creator,
+            TimeControl.Fischer(600, 10),
+            None,
+            None,
+            requestedRated = false,
+            awaitJoins = true
+          )
+          (id, room1) = created.toOption.getOrElse(fail("game creation failed"))
+          before <- room1.snapshot
+
+          // The "crash": a brand-new registry over the same store resumes the wait, deadline unchanged.
+          registry2 <- GameRegistry.create(store = db)
+          _         <- registry2.resume
+          room2     <- registry2.get(id).map(_.getOrElse(fail("the waiting game was not resumed")))
+          after     <- room2.snapshot
+
+          // Cancelling it ends the game Aborted: an operational result row, no archive, nothing rated.
+          _       <- room2.submit(Seat.White, GameCommand.Abort)
+          over    <- room2.result.timeout(5.seconds)
+          archive <- db.archiveFor(id)
+          results <- db.recentResultsFor(creator.externalId)
+          _       <- room1.abort
+        yield
+          assert(before.startup.exists(_.phase == PublicRematchStartupPhase.AwaitingJoins))
+          assertEquals(after.startup, before.startup, "the deadline must survive the restart unchanged")
+          assert(!after.dicePending)
+          assertEquals(over, GameOver(GameResult.Draw, Termination.Aborted))
+          assertEquals(archive, None, "a cancelled game by link leaves no archived replay")
+          val row = results.find(_.gameId.value == id.value).getOrElse(fail("no game_results row"))
+          assertEquals(row.result, None)
+          assert(!row.rated)
+      }
+    }
+
   test("a live game — its fixed roll included — survives a crash and plays on with the same commitment"):
     withContainers { pg =>
       store(pg).use { db =>

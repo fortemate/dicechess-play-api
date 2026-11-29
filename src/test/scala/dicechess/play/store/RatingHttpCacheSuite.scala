@@ -15,6 +15,7 @@ import dicechess.play.server.{GameRegistry, LeaderboardRoutes, RatingRoutes}
 import doobie.implicits.*
 import io.circe.Json
 import io.circe.parser.parse
+import io.circe.syntax.*
 import org.http4s.{HttpApp, Method, Request, Status, Uri}
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
@@ -114,8 +115,18 @@ class RatingHttpCacheSuite extends munit.CatsEffectSuite with TestContainerForAl
           client      <- EmberClientBuilder.default[IO].build
         yield (base, client, unavailable)
         http.use { (base, client, unavailable) =>
-          val cutoff  = Instant.parse("2026-01-01T00:00:00Z")
-          val oldPath = s"/leaderboard/snapshots/blitz/1/$cutoff"
+          val cutoff     = Instant.parse("2026-01-01T00:00:00Z")
+          val oldPath    = s"/leaderboard/snapshots/blitz/1/$cutoff"
+          val oldLeaders = List(
+            LeaderboardRoutes
+              .botRow(LeaderboardEntry("fixture", "cache-first", 1500.0, 60.0, true, ResultTally(3, 1, 2)), Some(1))
+              .copy(rank = 1)
+          )
+          val newLeaders = List(
+            LeaderboardRoutes
+              .botRow(LeaderboardEntry("fixture", "cache-second", 1600.0, 50.0, true, ResultTally(5, 0, 1)), Some(1))
+              .copy(rank = 1)
+          )
           for
             alice    <- db.upsertOnLogin("fixture", "cache-alice", None, IO.pure("CacheAlice"))
             bob      <- db.upsertOnLogin("fixture", "cache-bob", None, IO.pure("CacheBob"))
@@ -126,17 +137,19 @@ class RatingHttpCacheSuite extends munit.CatsEffectSuite with TestContainerForAl
               ratingPolicy = RatingPolicy.Matrix
             )
             batch      <- RatingBatch.create(db, db, db, db, RatingBatch.Config.Default, RatingPolicy.Matrix, anchors)
-            _          <- db.saveBotStrengthSnapshot(RatingCategory.Blitz, 1, anchors.version, cutoff, Nil)
+            _          <- db.saveBotStrengthSnapshot(RatingCategory.Blitz, 1, anchors.version, cutoff, oldLeaders)
             old        <- fresh(client, base, oldPath)
             _          <- fresh(client, base, "/leaderboard/snapshots/blitz/latest")
             beforeList <- fresh(client, base, "/leaderboard/snapshots?category=blitz")
-            _        <- db.saveBotStrengthSnapshot(RatingCategory.Blitz, 1, anchors.version, cutoff.plusSeconds(1), Nil)
-            latest   <- fresh(client, base, "/leaderboard/snapshots/blitz/latest")
-            oldAfter <- fresh(client, base, oldPath)
+            _ <- db.saveBotStrengthSnapshot(RatingCategory.Blitz, 1, anchors.version, cutoff.plusSeconds(1), newLeaders)
+            latest    <- fresh(client, base, "/leaderboard/snapshots/blitz/latest")
+            oldAfter  <- fresh(client, base, oldPath)
             afterList <- fresh(client, base, "/leaderboard/snapshots?category=blitz")
             _         <- IO {
               assertNotEquals(beforeList, afterList)
               assertEquals(latest.hcursor.get[String]("cutoff"), Right(cutoff.plusSeconds(1).toString))
+              assertEquals(old.hcursor.get[Json]("leaders"), Right(oldLeaders.asJson))
+              assertEquals(latest.hcursor.get[Json]("leaders"), Right(newLeaders.asJson))
               assertEquals(old.hcursor.get[Boolean]("isCurrent"), Right(true))
               assertEquals(oldAfter.hcursor.get[Boolean]("isCurrent"), Right(false))
               List("leaders", "cutoff", "computedAt").foreach(field =>
@@ -197,6 +210,7 @@ class RatingHttpCacheSuite extends munit.CatsEffectSuite with TestContainerForAl
             boardBefore <- fresh(client, base, "/leaderboard?category=blitz")
             preservedPath = s"/leaderboard/snapshots/blitz/1/${cutoff.plusSeconds(1)}"
             preserved <- fresh(client, base, preservedPath)
+            _         <- IO(assertEquals(preserved.hcursor.get[Json]("leaders"), Right(newLeaders.asJson)))
             tool = PgRatingEpochMigration.fromStore(db)
             initial <- tool.probe
             paused  <- tool.setPaused(initial.revision, true)

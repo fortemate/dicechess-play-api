@@ -380,11 +380,13 @@ Rating is applied by a background batch, not at game end, so a game that has jus
 
 Once `applied` is `true` the answer is final, and that includes both seats being `null`: a game that moved nobody's rating (casual, a guest seat, an unregistered bot, self-play, a deleted account). Ratings are unrounded, like every other rating on this API; the delta is `after - before` and is deliberately not sent. The response names seats, never who sat in them — the faces come from `GET /games/{id}` or `/games/{id}/history`, under their own rules.
 
-Caching follows the answer: an applied game is `public, max-age=31536000` (the row is written once and never revisited), a pending one is `no-store` so a poller can see it change. Errors: `404` unknown game, a game that has not finished, or a server without persistence.
+Caching follows the answer: an applied game is `public, max-age=31536000` (the row is written once and never revisited), a pending one is `no-store` so a poller can see it change. With persistence configured, missing-result and invalid-id `404` replies also carry `Cache-Control: no-store`: a running game's absence must not hide its later pending or terminal result. Errors: `404` unknown game, a game that has not finished, or a server without persistence.
 
 ## Leaderboard & bot profiles
 
 Public, no `Authorization`. Both exist only when the server runs with persistence; an in-memory dev server answers `404`.
+
+The leaderboard, snapshot list/latest/exact reads, bot profiles and public player profiles carry `Cache-Control: no-store`, including their matched `400` and `404` replies. Current ratings, profiles and publication metadata can change; an absent snapshot or profile may appear later. This policy does not change the long-lived cache for a game's final rating response.
 
 ### Leaderboard
 
@@ -440,7 +442,7 @@ Returns the latest published rating snapshot for `{category}`, including finaliz
 
 `GET /leaderboard/snapshots/{category}/{epoch}/{cutoff}`
 
-Retrieves an immutable past rating snapshot by its exact ISO-8601 cutoff timestamp.
+Retrieves a stored rating snapshot by its exact ISO-8601 cutoff timestamp. Its leaders and timestamps remain frozen, while `isCurrent` can change after another publication in the same category and epoch. The full response therefore also uses `Cache-Control: no-store`.
 
 ### Bot catalog
 

@@ -1,6 +1,7 @@
 package dicechess.play.server
 
 import cats.effect.IO
+import cats.syntax.all.*
 import dicechess.play.core.{GameId, RatingCategory, RatingDomain, RatingOutcome}
 import dicechess.play.rating.Glicko
 import dicechess.play.store.*
@@ -39,15 +40,15 @@ class RatingRoutesSuite extends munit.CatsEffectSuite:
     domain = Some(RatingDomain.Competitive)
   )
 
-  test("GET /games/{id}/rating is 404 for an id with no result row"):
-    app()
-      .run(Request[IO](Method.GET, uri"/games/11111111-2222-3333-4444-555555555555/rating"))
-      .map(resp => assertEquals(resp.status, Status.NotFound))
-
-  test("GET /games/{id}/rating is 404 for a segment that is not a UUID, never a database error"):
-    app()
-      .run(Request[IO](Method.GET, uri"/games/not-a-uuid/rating"))
-      .map(resp => assertEquals(resp.status, Status.NotFound))
+  test("GET /games/{id}/rating returns an uncacheable 404 for a missing result row or invalid UUID"):
+    val service = app()
+    val targets = List(uri"/games/11111111-2222-3333-4444-555555555555/rating", uri"/games/not-a-uuid/rating")
+    targets.traverse_ { target =>
+      service.run(Request[IO](Method.GET, target)).map { resp =>
+        assertEquals(resp.status, Status.NotFound, target.renderString)
+        assertEquals(resp.headers.get[`Cache-Control`].map(_.value), Some("no-store"), target.renderString)
+      }
+    }
 
   test("an applied game reports both seats' movement, unrounded, and pins the wire shape"):
     val expected = parse(
@@ -81,6 +82,7 @@ class RatingRoutesSuite extends munit.CatsEffectSuite:
       .run(Request[IO](Method.GET, uri"/games/11111111-2222-3333-4444-555555555555/rating"))
       .flatMap { resp =>
         assertEquals(resp.status, Status.Ok)
+        assertEquals(resp.headers.get[`Cache-Control`].map(_.value), Some("public, max-age=31536000"))
         resp.as[Json].map { json =>
           val c = json.hcursor
           assertEquals(c.get[Boolean]("applied"), Right(true), "visited: the old poller contract still holds")

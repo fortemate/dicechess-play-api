@@ -20,7 +20,8 @@ import dicechess.play.store.{
 import dicechess.play.wire.Codecs.given
 import io.circe.Codec
 import io.circe.generic.semiauto.deriveCodec
-import org.http4s.{HttpRoutes, Response}
+import org.http4s.{CacheDirective, HttpRoutes, Response}
+import org.http4s.headers.`Cache-Control`
 import org.http4s.circe.CirceEntityCodec.given
 import org.http4s.dsl.io.*
 
@@ -397,7 +398,7 @@ object LeaderboardRoutes:
       ratings: RatingStore,
       users: Option[UserStore] = None
   ): HttpRoutes[IO] =
-    HttpRoutes.of[IO]:
+    val routes = HttpRoutes.of[IO]:
       case GET -> Root / "leaderboard" :? KindParam(kind) +& CategoryParam(category) =>
         (LeaderboardRoutes.parseKind(kind), LeaderboardRoutes.parseCategory(category)).tupled match
           case Left(error)                    => BadRequest(error)
@@ -528,6 +529,10 @@ object LeaderboardRoutes:
                       recent = recent.map(recentGame(externalId, _))
                     )
                   )
+
+    // Every representation here is mutable, including an exact snapshot's `isCurrent` metadata. An absent profile
+    // or snapshot can also appear later; neither successful nor missing reads may outlive publication/epoch changes.
+    routes.map(_.putHeaders(`Cache-Control`(CacheDirective.`no-store`)))
 
   /** The account profile's own reads, scoped to the account's `user:` id ONLY — never its claimed guest ids (see
     * [[PlayerProfile]] for why that scoping is the privacy promise, not an oversight).

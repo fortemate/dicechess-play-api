@@ -8,8 +8,9 @@ import dicechess.play.store.*
 import io.circe.Json
 import io.circe.parser.parse
 import org.http4s.circe.CirceEntityCodec.given
+import org.http4s.headers.`Cache-Control`
 import org.http4s.implicits.*
-import org.http4s.{HttpApp, Method, Request, Status}
+import org.http4s.{HttpApp, Method, Request, Status, Uri}
 
 import java.time.Instant
 
@@ -789,7 +790,7 @@ class LeaderboardRoutesSuite extends munit.CatsEffectSuite:
       assertEquals(profile.rd, 95.0)
       assert(!json.asObject.exists(_.contains("strength")), "strength report must remain internal")
 
-  test("GET /leaderboard/snapshots endpoints list and retrieve immutable snapshots (#150)"):
+  test("GET /leaderboard/snapshots endpoints list and retrieve versioned snapshots (#150)"):
     val historicalSnapshot = sampleSnapshot.copy(
       cutoff = at.minusSeconds(86400),
       isCurrent = false
@@ -832,6 +833,50 @@ class LeaderboardRoutesSuite extends munit.CatsEffectSuite:
       assertEquals(badCutoff.status, Status.BadRequest)
       assertEquals(badHistCat.status, Status.BadRequest)
       assertEquals(missingH.status, Status.NotFound)
+
+  test("leaderboards, snapshots, and public profiles forbid caching, including error responses"):
+    val account    = UserAccount("0197f0a0-0000-7000-8000-000000000249", "SwiftRook7", at, Some(at), isActive = true)
+    val historical = sampleSnapshot.copy(cutoff = at.minusSeconds(86400), isCurrent = false)
+    val service    = app(
+      bots = Map(("acme", "alice") -> BotRating(onLadder = true, None)),
+      profiles = ProfileFixture(accounts = List(account)),
+      snapshots = SnapshotFixture(
+        snapshots = Map(RatingCategory.Blitz -> sampleSnapshot),
+        snapshotHistory = List(historical)
+      )
+    )
+    val currentSnapshot = Uri.unsafeFromString(s"/leaderboard/snapshots/blitz/1/${sampleSnapshot.cutoff}")
+    val oldSnapshot     = Uri.unsafeFromString(s"/leaderboard/snapshots/blitz/1/${historical.cutoff}")
+    val cases           = List(
+      uri"/leaderboard"                                              -> Status.Ok,
+      uri"/leaderboard?kind=players"                                 -> Status.Ok,
+      uri"/leaderboard?kind=all&category=blitz"                      -> Status.Ok,
+      uri"/leaderboard?kind=invalid"                                 -> Status.BadRequest,
+      uri"/leaderboard?category=invalid"                             -> Status.BadRequest,
+      uri"/leaderboard/snapshots?category=blitz"                     -> Status.Ok,
+      uri"/leaderboard/snapshots?category=blitz&epoch=1"             -> Status.Ok,
+      uri"/leaderboard/snapshots?category=invalid"                   -> Status.BadRequest,
+      uri"/leaderboard/snapshots?epoch=invalid"                      -> Status.BadRequest,
+      uri"/leaderboard/snapshots/blitz/latest"                       -> Status.Ok,
+      uri"/leaderboard/snapshots/rapid/latest"                       -> Status.NotFound,
+      uri"/leaderboard/snapshots/invalid/latest"                     -> Status.BadRequest,
+      currentSnapshot                                                -> Status.Ok,
+      oldSnapshot                                                    -> Status.Ok,
+      uri"/leaderboard/snapshots/blitz/1/2020-01-01T00:00:00Z"       -> Status.NotFound,
+      uri"/leaderboard/snapshots/invalid/1/2020-01-01T00:00:00Z"     -> Status.BadRequest,
+      uri"/leaderboard/snapshots/blitz/invalid/2020-01-01T00:00:00Z" -> Status.BadRequest,
+      uri"/leaderboard/snapshots/blitz/1/invalid"                    -> Status.BadRequest,
+      uri"/bots/acme/alice"                                          -> Status.Ok,
+      uri"/bots/acme/missing"                                        -> Status.NotFound,
+      uri"/players/by-nickname/SwiftRook7"                           -> Status.Ok,
+      uri"/players/by-nickname/MissingPlayer"                        -> Status.NotFound
+    )
+    cases.traverse_ { (target, status) =>
+      service.run(Request[IO](Method.GET, target)).map { resp =>
+        assertEquals(resp.status, status, target.renderString)
+        assertEquals(resp.headers.get[`Cache-Control`].map(_.value), Some("no-store"), target.renderString)
+      }
+    }
 
   test("LeaderboardStore default trait implementations (#150)"):
     val defaultStore = new dicechess.play.store.LeaderboardStore:

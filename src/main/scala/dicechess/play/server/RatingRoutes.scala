@@ -95,11 +95,11 @@ object RatingRoutes:
         // Same reason as `HistoryRoutes`: `game_results.game_id` is a `uuid` column, so a non-UUID segment would reach
         // the store's `::uuid` cast and surface as a database error instead of the plain "no such game" meant here.
         Either.catchOnly[IllegalArgumentException](java.util.UUID.fromString(id)) match
-          case Left(_)  => NotFound()
+          case Left(_)  => NotFound().map(_.putHeaders(cacheControl(applied = false)))
           case Right(_) =>
             ratings.ratingChangeFor(GameId(id)).flatMap {
-              // No result row: an unknown id, a game still in progress, or one this server only ever held in memory.
-              case None         => NotFound()
+              // Absence can become pending or terminal when a running game finishes. A cached 404 must not hide it.
+              case None         => NotFound().map(_.putHeaders(cacheControl(applied = false)))
               case Some(change) => Ok(responseFor(id, change)).map(_.putHeaders(cacheControl(change.applied)))
             }
 

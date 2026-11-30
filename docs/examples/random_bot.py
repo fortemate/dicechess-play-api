@@ -8,6 +8,7 @@ The whole "chess" part is: fetch the legal-move tree, walk root->leaf at random.
   * GET  /bot/challenges          -> discover the incoming challenge (no stream held)
   * POST /bot/challenge/{id}/accept
   * GET  /bot/games               -> whose turn is it, in which game
+  * GET  /games/{id}              -> the pending decision and its position
   * GET  /games/{id}/moves        -> the legal turns as a prefix tree of UCI moves
   * POST /bot/game/{id}/move      -> submit; the verdict comes back synchronously
 
@@ -69,10 +70,31 @@ def play_if_my_turn(me: dict, name: str) -> bool:
     games = api("GET", "/bot/games", me["token"])["games"]
     for g in games:
         if g["dicePending"] and g["activeSeat"] == g["seat"]:
+            state = api("GET", f"/games/{g['gameId']}")
             moves = api("GET", f"/games/{g['gameId']}/moves")
+            # The listing has no DFEN. Match it to a pending snapshot, then match
+            # the tree to that snapshot. On missing data or a changed decision,
+            # submit nothing and retry from the listing on the next poll.
+            if (
+                not isinstance(state, dict)
+                or not isinstance(moves, dict)
+                or type(g.get("version")) is not int
+                or type(state.get("version")) is not int
+                or type(moves.get("version")) is not int
+                or state.get("version") != g["version"]
+                or moves.get("version") != g["version"]
+                or not isinstance(state.get("dfen"), str)
+                or not state["dfen"]
+                or moves.get("dfen") != state["dfen"]
+                or state.get("dicePending") is not True
+                or moves.get("dicePending") is not True
+                or state.get("activeSeat") != g["seat"]
+                or not isinstance(moves.get("legalMoves"), dict)
+            ):
+                continue
             turn = random_turn(moves["legalMoves"])
             if not turn:
-                continue  # forced pass: the server plays it for us
+                continue  # confirmed forced pass: the server plays it for us
             verdict = api("POST", f"/bot/game/{g['gameId']}/move", me["token"], {"moves": turn})
             print(f"[{name}] {g['seat']}: {' '.join(turn):18} -> {verdict}")
     return bool(games)

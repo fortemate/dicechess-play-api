@@ -51,6 +51,7 @@ const canonical = (value) =>
 
 /** Validate semantic relationships that JSON Schema cannot express as arithmetic or cross-field equality. */
 function validateDecisionState(state, source) {
+  assert(!Object.hasOwn(state, "legalMoves"), `${source}: inline legalMoves must be omitted`);
   const doubling = state.doubling;
   const decision = doubling.decision;
 
@@ -271,6 +272,7 @@ rejects("#/$defs/DoublingState", mutated(doubling, (d) => Object.assign(d, { cub
 
 const snapshot = "#/$defs/StakedDecisionSnapshot";
 rejects(snapshot, mutated(stateOpportunity, (s) => (s.dicePending = true)), "revealed dice during a decision");
+accepts(snapshot, { ...stateOpportunity, legalMoves: null }, "a historical pre-roll snapshot");
 rejects(snapshot, mutated(stateOpportunity, (s) => (s.legalMoves = {})), "published legal moves during a decision");
 rejects(snapshot, mutated(stateOpportunity, (s) => (s.doubling.decision = null)), "a decision phase without a decision");
 rejects(snapshot, mutated(stateOpportunity, (s) => (s.doubling.mayOfferDouble = false)), "an ineligible offer decision");

@@ -9,7 +9,6 @@
   "commit": "5f64c3ed69253a39c08dd52f34a30e79f347a92fcdfb6f101c2f8db6393dcdfe",
   "seed": null,
   "clientSeeds": null,
-  "legalMoves": null,
   "players": {
     "white": { "kind": "Bot", "name": "acme defender", "rating": null },
     "black": { "kind": "Bot", "name": "acme aggressive", "rating": null }

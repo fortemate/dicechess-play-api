@@ -78,7 +78,8 @@ rejected rather than downgraded.
 
 A classic game omits `doubling` or sends `null`. A staked game always sends the complete object. The
 schema names the pre-roll shape `StakedDecisionSnapshot`: the live `PublicGameState` with `doubling`
-present, `dicePending: false`, and `legalMoves: null`. Classic and post-roll snapshots keep the live
+present and `dicePending: false`. Play API `v1.0.0` omits inline `legalMoves`. Historical pre-roll
+snapshots may carry `legalMoves: null`. Classic and post-roll snapshots keep the live
 `PublicGameState` shape, which gains the optional nullable `doubling` member.
 
 Before White rolls, an offer is legal. Authenticated human seats carry their account nickname (e.g. `alice`),

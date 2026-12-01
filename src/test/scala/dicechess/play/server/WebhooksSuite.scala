@@ -25,7 +25,7 @@ import java.util.UUID
 import scala.concurrent.duration.*
 
 /** The webhook service end-to-end (#104): the ownership handshake, and full games where the "bot" is an HTTP endpoint
-  * that verifies every delivery's HMAC and answers with moves walked from the envelope's own `legalMoves`.
+  * that verifies every delivery's HMAC and answers with moves from the room's legal-move tree.
   *
   * The endpoint is an `HttpApp` served to the dispatcher through `Client.fromHttpApp` — real http4s request/response
   * semantics (headers, bodies, status codes) with zero sockets, so the games are deterministic and port-collision free.
@@ -66,13 +66,10 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       case Some((move, child)) => move :: firstPath(child)
 
   private def resolveMoves(registry: GameRegistry, envelope: WebhookEnvelope): IO[List[String]] =
-    envelope.state.legalMoves.filter(_.children.nonEmpty) match
-      case Some(tree) => IO.pure(firstPath(tree))
-      case None       =>
-        registry
-          .get(GameId(envelope.gameId))
-          .flatMap(_.fold(IO.pure(MoveTree.empty))(_.legalMoves.map(_.legalMoves)))
-          .map(firstPath)
+    registry
+      .get(GameId(envelope.gameId))
+      .flatMap(_.fold(IO.pure(MoveTree.empty))(_.legalMoves.map(_.legalMoves)))
+      .map(firstPath)
 
   /** A deterministic store-side pause immediately before the registration fence. Reaching `fenceReached` proves the old
     * endpoint response has already arrived and decoded; the test then changes the registration before allowing the
@@ -192,9 +189,8 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       yield FenceStatsStore(calls, staleRecorded, appliedRecorded)
 
   /** The scripted bot endpoint: echoes verification nonces, and answers `yourTurn` envelopes with the first legal path
-    * — after verifying the delivery's signature against the registered secrets (a bad MAC is a 401 and counted). When
-    * the envelope's inline tree is null (the default), it reads the room's full tree — the in-process stand-in for the
-    * documented `GET /games/{id}/moves` fetch.
+    * after verifying the delivery's signature against the registered secrets (a bad MAC is a 401 and counted). It reads
+    * the room's full tree as the in-process equivalent of `GET /games/{id}/moves`.
     */
   private def botEndpoint(
       secrets: Ref[IO, List[String]],
@@ -219,7 +215,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
                 decode[WebhookEnvelope](body) match
                   case Left(_)         => IO.pure(Response[IO](Status.BadRequest))
                   case Right(envelope) =>
-                    assertEquals(envelope.state.legalMoves, None, "default webhook state must never inline a tree")
+                    assertEquals(envelope.state.legalMoves, None, "webhook state must omit the inline tree")
                     delivered.update(_ + 1) *> resolveMoves(registry, envelope).flatMap(m => Ok(BotMove(m).asJson))
             }
       }
@@ -591,7 +587,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
 
   // ── delivery: full games ─────────────────────────────────────────────────────
 
-  test("the default sends null legalMoves in webhook state and keeps the full tree queryable"):
+  test("webhook state omits legalMoves and keeps the full tree queryable"):
     for
       registry <- dicechess.play.Main.registryFor(GameStore.noop, None)
       store    <- WebhookStore.inMemory
@@ -624,7 +620,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
         for
           _    <- webhooks.attachSweep
           body <- received.get.timeout(10.seconds)
-          _ = assertEquals(body.hcursor.downField("state").downField("legalMoves").focus, Some(Json.Null))
+          _ = assertEquals(body.hcursor.downField("state").downField("legalMoves").focus, None)
           _ = assertEquals(body.hcursor.downField("state").get[String]("rulesVersion"), Right(RulesVersion.value))
           over <- room.result.timeout(10.seconds)
           _ = assertEquals(over.termination, Termination.Resign)
@@ -735,7 +731,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       opponent = Principal.Bot("acme", "driven")
       _ <- store.put(BotWebhook("hooks", "noisy", "https://noise.example/hook", "s" * 64, Instant.EPOCH))
       // This test needs exactly ONE actionable turn for the webhook seat (White), so the opening roll is scripted to
-      // pawn/knight/bishop (340 legal paths, inlined) instead of rolled at random. Random dice failed two ways: a roll
+      // pawn/knight/bishop (340 legal paths) instead of rolled at random. Random dice failed two ways: a roll
       // with neither a pawn nor a knight is a forced pass, and (a) with an idle Black and no clock the game deadlocked
       // there (#140, #176, once mistaken for fiber starvation), while (b) even with Black driven the runner could POST
       // inside the pass window — `DiceRolled` is broadcast before the auto-pass commits — so `answered` fired for a
@@ -1122,12 +1118,9 @@ class WebhooksSuite extends munit.CatsEffectSuite:
 
   test("webhook bot with 'draws' capability receives drawDecision and can accept draw"):
     // The scripted game (die faces: 1 = pawn ... 6 = king). Turn 0, White: bishop/rook/queen cannot move from the
-    // initial position, so the room auto-passes. Turn 1, Black: three pawns — 3376 legal paths, more than the room
-    // inlines (`DefaultMaxInlineTurnPaths`), so the `yourTurn` envelope carries NO `legalMoves` tree and the bot has to
-    // fetch the uncapped tree the way a real bot fetches `GET /games/{id}/moves`. Turn 2, White: three pawns again,
-    // played with a draw offer, which gates Black's next roll behind a `drawDecision`. Before this script the dice were
-    // random and the bot answered a capped `yourTurn` with empty moves: the runner recorded `Declined`, nobody ever
-    // played Black, and the room sat on its 120 s idle timeout while the test's 10 s budget ran out.
+    // initial position, so the room auto-passes. Turn 1, Black: three pawns with 3376 legal paths. The bot reads the
+    // tree from the room. Turn 2, White: three pawns again, played with a draw offer, which gates Black's next roll
+    // behind a `drawDecision`.
     val scriptedDice = new DiceSource:
       def roll(ply: Long, clientSeedW: String, clientSeedB: String): List[Int] =
         if ply == 0L then List(3, 4, 5) else List(1, 1, 1)
@@ -1183,10 +1176,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       assertEquals(received.map(_.`type`), List("yourTurn", "drawDecision"), "one Black turn, then the decision")
       val turn     = received.head
       val decision = received.last
-      assert(
-        turn.state.legalMoves.isEmpty,
-        "the scripted three-pawn roll must exceed the inline cap to stay a regression test"
-      )
+      assertEquals(turn.state.legalMoves, None, "webhook state must omit the inline tree")
       assertEquals(decision.seat, Seat.Black)
       assert(decision.state.drawOffer.exists(_.pending), "the decision envelope must carry the pending offer")
       assert(!decision.state.dicePending, "a capable bot decides before it sees any dice")

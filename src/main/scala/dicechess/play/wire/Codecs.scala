@@ -159,7 +159,8 @@ object Codecs:
         case _               => publicGameStateDerived(cursor)
     },
     Encoder.instance(state =>
-      publicGameStateDerived(state).mapObject(fields =>
+      publicGameStateDerived(state).mapObject(raw =>
+        val fields         = raw.remove("legalMoves")
         val withoutRematch = if state.rematchStartup.isDefined then fields else fields.remove("rematchStartup")
         val withoutStartup = if state.startup.isDefined then withoutRematch else withoutRematch.remove("startup")
         if state.lab.isDefined then withoutStartup else withoutStartup.remove("lab")
@@ -184,8 +185,17 @@ object Codecs:
   given Codec[DrawOfferArmed]      = deriveCodec
   given Codec[DrawOfferArmedFrame] = deriveCodec
   // ConfiguredCodec, not deriveCodec: `SubmitTurn.offerDraw` (#327) is a defaulted non-Option field.
-  given Codec[GameCommand] = ConfiguredCodec.derived
-  given Codec[GameEvent]   = deriveCodec
+  given Codec[GameCommand]                       = ConfiguredCodec.derived
+  private val gameEventDerived: Codec[GameEvent] = deriveCodec
+  given Codec[GameEvent]                         = Codec.from(
+    gameEventDerived,
+    Encoder.instance {
+      case event: GameEvent.DiceRolled =>
+        val encoded = gameEventDerived(event)
+        encoded.mapObject(_.mapValues(_.mapObject(_.remove("legalMoves"))))
+      case event => gameEventDerived(event)
+    }
+  )
   // ConfiguredCodec, not deriveCodec: `Challenge.rated` (#282) is a defaulted non-Option field, and the rule is about
   // the field rather than the direction of travel — see the `Configuration` given above.
   given Codec[Challenge] = ConfiguredCodec.derived

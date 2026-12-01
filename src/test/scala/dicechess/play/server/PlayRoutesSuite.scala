@@ -41,14 +41,10 @@ class PlayRoutesSuite extends munit.CatsEffectSuite:
   /** An Ember server on an ephemeral port; yields the bound port. A short reconnect grace keeps the disconnect test
     * fast — a dropped player forfeits shortly after the socket closes rather than after the production grace.
     */
-  private def server: Resource[IO, Int] = serverWithInlineCap(GameRoom.DefaultMaxInlineTurnPaths)
-
-  private def serverWithInlineCap(maxInlinePaths: Int): Resource[IO, Int] =
+  private def server: Resource[IO, Int] =
     for
-      registry <- Resource.eval(
-        GameRegistry.create(tuning = GameRoom.RoomTuning(disconnectGrace = 500.millis, maxInlinePaths = maxInlinePaths))
-      )
-      srv <- EmberServerBuilder
+      registry <- Resource.eval(GameRegistry.create(tuning = GameRoom.RoomTuning(disconnectGrace = 500.millis)))
+      srv      <- EmberServerBuilder
         .default[IO]
         .withHost(host"127.0.0.1")
         .withPort(port"0")
@@ -235,7 +231,7 @@ class PlayRoutesSuite extends munit.CatsEffectSuite:
         assertEquals(idle.legalMoves, MoveTree.empty)
         assertEquals(missing, Status.NotFound)
 
-  test("by default GET /games/{id}/moves serves the full tree while snapshots carry null"):
+  test("GET /games/{id}/moves serves the full tree while snapshots omit the inline field"):
     val resources =
       for
         port <- server
@@ -271,7 +267,7 @@ class PlayRoutesSuite extends munit.CatsEffectSuite:
               .timeoutTo(10.seconds, IO.raiseError(RuntimeException("no movable roll became pending")))
               .flatTap { _ =>
                 http.expect[Json](httpBase / "games" / created.gameId).map { snapshot =>
-                  assertEquals(snapshot.hcursor.downField("legalMoves").focus, Some(Json.Null))
+                  assertEquals(snapshot.hcursor.downField("legalMoves").focus, None)
                   assertEquals(snapshot.hcursor.get[String]("rulesVersion"), Right(RulesVersion.value))
                 }
               }

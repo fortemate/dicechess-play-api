@@ -288,18 +288,26 @@ class GameRoomSuite extends munit.CatsEffectSuite:
       case Left(error)  => fail(s"event dfen must parse: $error")
       case Right(state) => MoveTree.fromPaths(EngineOps.legalMovePaths(state).map(_.map(EngineOps.toUci)))
 
-  final private case class MovableRoll(seat: Seat, dfen: String, legalMoves: Option[MoveTree], v: Long)
+  final private case class MovableRoll(seat: Seat, dfen: String, legalMoves: MoveTree, v: Long)
 
   /** Seed both seats (instant roll, deterministic dice), start, and hand back the first roll with a real decision —
     * auto-passes stream by on their own until one arrives.
     */
   private def firstMovableRoll(room: GameRoom): IO[MovableRoll] =
     val movable = room.subscribe
-      .collectFirst:
-        case GameEvent.Snapshot(v, s, _) if s.dicePending && s.legalMoves.exists(_.children.nonEmpty) =>
-          MovableRoll(s.activeSeat, s.dfen, s.legalMoves, v)
-        case GameEvent.DiceRolled(v, seat, _, dfen, _, Some(tree)) if tree.children.nonEmpty =>
-          MovableRoll(seat, dfen, Some(tree), v)
+      .collect {
+        case GameEvent.Snapshot(v, state, _) if state.dicePending => (state.activeSeat, state.dfen, v)
+        case GameEvent.DiceRolled(v, seat, _, dfen, _, _)         => (seat, dfen, v)
+      }
+      .evalMap { case (seat, dfen, version) =>
+        room.legalMoves.map { moves =>
+          Option.when(
+            moves.dicePending && moves.version == version && moves.dfen == dfen && moves.legalMoves.children.nonEmpty
+          )(MovableRoll(seat, dfen, moves.legalMoves, version))
+        }
+      }
+      .unNone
+      .take(1)
       .compile
       .lastOrError
     val drive =
@@ -310,44 +318,37 @@ class GameRoomSuite extends munit.CatsEffectSuite:
       .parMapN((roll, _) => roll)
       .timeoutTo(10.seconds, IO.raiseError(RuntimeException("no movable roll arrived")))
 
-  test("DiceRolled carries the legal-move tree, and submits validate against the cached paths"):
+  test("the pending roll's legal-move tree agrees with the engine and submits validate against the cached paths"):
     val dice = DiceSource.commitReveal("server-seed-fixture".getBytes("UTF-8"))
     GameRoom
-      .create(seats, dice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, dice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll =>
-            // The inline tree is exactly the engine's enumeration for the event's own DFEN...
-            assertEquals(roll.legalMoves, Some(treeFor(roll.dfen)))
-            val path = leafPath(roll.legalMoves.get)
-            // ...and GET /games/{id}/moves serves the same tree, tied to the same roll.
-            room.legalMoves.flatMap { full =>
-              assert(full.dicePending)
-              assertEquals(full.legalMoves, roll.legalMoves.get)
-              // An off-tree turn is rejected from the cache; a root-to-leaf walk is accepted — in submit order.
-              val outcomes = room.subscribe
-                .collect {
-                  case e: GameEvent.Rejected   => Left(e.reason)
-                  case e: GameEvent.TurnPlayed => Right(e.moves)
-                }
-                .take(2)
-                .compile
-                .toList
-              // Let the outcome subscription register before submitting (same idiom as the resign tests above).
-              val submits =
-                IO.sleep(100.millis) *>
-                  room.submit(roll.seat, GameCommand.SubmitTurn(List("a1a1"))) *>
-                  room.submit(roll.seat, GameCommand.SubmitTurn(path))
-              (outcomes, submits)
-                .parMapN((seen, _) => seen)
-                .timeoutTo(10.seconds, IO.raiseError(RuntimeException("no submit outcomes arrived")))
-                .map(seen => assertEquals(seen, List(Left("illegal turn"), Right(path))))
-            }
+            assertEquals(roll.legalMoves, treeFor(roll.dfen))
+            val path     = leafPath(roll.legalMoves)
+            val outcomes = room.subscribe
+              .collect {
+                case e: GameEvent.Rejected   => Left(e.reason)
+                case e: GameEvent.TurnPlayed => Right(e.moves)
+              }
+              .take(2)
+              .compile
+              .toList
+            // Let the outcome subscription register before submitting.
+            val submits =
+              IO.sleep(100.millis) *>
+                room.submit(roll.seat, GameCommand.SubmitTurn(List("a1a1"))) *>
+                room.submit(roll.seat, GameCommand.SubmitTurn(path))
+            (outcomes, submits)
+              .parMapN((seen, _) => seen)
+              .timeoutTo(10.seconds, IO.raiseError(RuntimeException("no submit outcomes arrived")))
+              .map(seen => assertEquals(seen, List(Left("illegal turn"), Right(path))))
           }
       }
 
-  test("the default elides trees from events but keeps the full tree queryable and playable"):
+  test("events omit trees and the full tree remains queryable and playable"):
     GameRoom
       .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
@@ -356,9 +357,9 @@ class GameRoomSuite extends munit.CatsEffectSuite:
           val elided = room.subscribe
             .collectFirst:
               case GameEvent.Snapshot(v, s, _) if s.dicePending && s.legalMoves.isEmpty =>
-                MovableRoll(s.activeSeat, s.dfen, None, v)
+                (s.activeSeat, s.dfen, v)
               case GameEvent.DiceRolled(v, seat, _, dfen, _, None) =>
-                MovableRoll(seat, dfen, None, v)
+                (seat, dfen, v)
             .compile
             .lastOrError
           val drive =
@@ -368,12 +369,13 @@ class GameRoomSuite extends munit.CatsEffectSuite:
           (elided, drive)
             .parMapN((roll, _) => roll)
             .timeoutTo(10.seconds, IO.raiseError(RuntimeException("no elided roll arrived")))
-            .flatMap { roll =>
+            .flatMap { case (seat, dfen, version) =>
               (room.legalMoves, room.snapshot).flatMapN { (full, snap) =>
-                // The event elided the tree, but the dedicated endpoint still has all of it...
-                assertEquals(full.legalMoves, treeFor(roll.dfen))
+                assert(full.dicePending)
+                assertEquals(full.version, version)
+                assertEquals(full.dfen, dfen)
+                assertEquals(full.legalMoves, treeFor(dfen))
                 assert(full.legalMoves.children.nonEmpty)
-                // ...and the capped Snapshot elides it the same way as the event did.
                 assert(snap.dicePending)
                 assertEquals(snap.legalMoves, None)
                 assertEquals(snap.rulesVersion, Some(RulesVersion.value))
@@ -383,15 +385,15 @@ class GameRoomSuite extends munit.CatsEffectSuite:
                     case GameEvent.Snapshot(_, state, _) =>
                       state.legalMoves.isEmpty && state.rulesVersion.contains(RulesVersion.value)
                     case _ => false)
-                  refused <- room.submitTurn(roll.seat, List("a1a1"))
+                  refused <- room.submitTurn(seat, List("a1a1"))
                   _ = assertEquals(refused, GameRoom.TurnVerdict.Refused("illegal turn"))
-                  applied <- room.submitTurn(roll.seat, leafPath(full.legalMoves))
+                  applied <- room.submitTurn(seat, leafPath(full.legalMoves))
                 yield assert(applied.isInstanceOf[GameRoom.TurnVerdict.Applied])
               }
             }
       }
 
-  test("the default elides the DiceRolled tree on forced passes as well as movable rolls"):
+  test("DiceRolled omits the tree on forced passes as well as movable rolls"):
     val dice = new DiceSource:
       def commit: String                                                       = "fixed-commit"
       def reveal: String                                                       = "fixed-reveal"
@@ -428,7 +430,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
         .create(
           seats,
           dice,
-          tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue),
+          tuning = GameRoom.RoomTuning(seedGrace = 10.seconds),
           persistence = GameRoom.RoomPersistence(s => stored.set(Some(s)))
         )
         .flatMap(made => IO.fromEither(made.left.map(e => RuntimeException(s"room creation failed: $e"))))
@@ -438,14 +440,14 @@ class GameRoomSuite extends munit.CatsEffectSuite:
       _ = assert(snap.pending, "the persisted snapshot must carry the pending roll")
       restoredDice <- IO.fromEither(DiceSource.fromHexSeed(snap.serverSeed).left.map(RuntimeException(_)))
       restored     <- GameRoom
-        .restore(snap, restoredDice, tuning = GameRoom.RoomTuning(maxInlinePaths = 0))
+        .restore(snap, restoredDice)
         .flatMap(made => IO.fromEither(made.left.map(e => RuntimeException(s"restore failed: $e"))))
       restoredState <- restored.snapshot
       _ = assertEquals(restoredState.legalMoves, None)
       _ = assertEquals(restoredState.rulesVersion, Some(RulesVersion.value))
       moves <- restored.legalMoves
       // The cache is transient, so the restored room must have re-derived the same tree from the stored DFEN...
-      _ = assertEquals(moves.legalMoves, roll.legalMoves.get)
+      _ = assertEquals(moves.legalMoves, roll.legalMoves)
       _ = assert(moves.dicePending)
       // ...and a turn picked from it must be accepted by the restored room's validation.
       played <- {
@@ -465,12 +467,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
   test("submitTurn answers the writer's verdict synchronously: refusals, then the applied version"):
     val dice = DiceSource.commitReveal("server-seed-fixture".getBytes("UTF-8"))
     GameRoom
-      .create(seats, dice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, dice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll =>
-            val path  = leafPath(roll.legalMoves.get)
+            val path  = leafPath(roll.legalMoves)
             val other = if roll.seat == Seat.White then Seat.Black else Seat.White
             for
               offTurn <- room.submitTurn(other, path)
@@ -529,7 +531,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
   ):
     val dice = DiceSource.commitReveal("server-seed-fixture".getBytes("UTF-8"))
     GameRoom
-      .create(seats, dice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, dice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
@@ -544,7 +546,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
             other = if roll.seat == Seat.White then Seat.Black else Seat.White
             // Three commands submitted concurrently, so the inbox order is whatever the scheduler makes it.
             verdicts <- (
-              room.submitTurn(roll.seat, leafPath(roll.legalMoves.get)),
+              room.submitTurn(roll.seat, leafPath(roll.legalMoves)),
               room.resign(roll.seat),
               room.resign(other)
             ).parTupled
@@ -717,12 +719,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
     "draw offer: piggybacked on a completed turn enters pre-roll gate, emits DrawOffered and sets drawOffer in PublicGameState"
   ):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll =>
-            val path  = leafPath(roll.legalMoves.get)
+            val path  = leafPath(roll.legalMoves)
             val other = if roll.seat == Seat.White then Seat.Black else Seat.White
             for
               snap0 <- room.snapshot
@@ -748,12 +750,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer: opponent can accept draw via RespondDraw(accept = true) ending game in Draw agreement"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll =>
-            val path  = leafPath(roll.legalMoves.get)
+            val path  = leafPath(roll.legalMoves)
             val other = if roll.seat == Seat.White then Seat.Black else Seat.White
             for
               applied1 <- room.submitTurn(roll.seat, path, offerDraw = true)
@@ -770,12 +772,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer: opponent can decline draw explicitly via RespondDraw(accept = false), revealing dice"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll =>
-            val path  = leafPath(roll.legalMoves.get)
+            val path  = leafPath(roll.legalMoves)
             val other = if roll.seat == Seat.White then Seat.Black else Seat.White
             for
               _             <- room.submitTurn(roll.seat, path, offerDraw = true)
@@ -806,12 +808,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer: while an offer is pending, dice are unrevealed; accepting after reveal is rejected"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll =>
-            val path  = leafPath(roll.legalMoves.get)
+            val path  = leafPath(roll.legalMoves)
             val other = if roll.seat == Seat.White then Seat.Black else Seat.White
             for
               _           <- room.submitTurn(roll.seat, path, offerDraw = true)
@@ -843,12 +845,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer: submitting moves during pre-roll gate before dice reveal is rejected"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll =>
-            val path  = leafPath(roll.legalMoves.get)
+            val path  = leafPath(roll.legalMoves)
             val other = if roll.seat == Seat.White then Seat.Black else Seat.White
             for
               _ <- room.submitTurn(roll.seat, path, offerDraw = true)
@@ -866,12 +868,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer: opponent declining explicitly and moving enforces alternation anti-spam"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll1 =>
-            val path1 = leafPath(roll1.legalMoves.get)
+            val path1 = leafPath(roll1.legalMoves)
             for
               // 1. White offers draw
               _     <- room.submitTurn(roll1.seat, path1, offerDraw = true)
@@ -906,12 +908,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
         .create(
           seats,
           dice,
-          tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue),
+          tuning = GameRoom.RoomTuning(seedGrace = 10.seconds),
           persistence = GameRoom.RoomPersistence(s => stored.set(Some(s)))
         )
         .flatMap(made => IO.fromEither(made.left.map(e => RuntimeException(s"room creation failed: $e"))))
       roll1 <- firstMovableRoll(room)
-      path1 = leafPath(roll1.legalMoves.get)
+      path1 = leafPath(roll1.legalMoves)
       _    <- room.submitTurn(roll1.seat, path1, offerDraw = true)
       snap <- stored.get.map(_.getOrElse(fail("no snapshot persisted")))
       _ = assertEquals(snap.pendingDrawOffer, Some(roll1.seat))
@@ -949,12 +951,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
         .flatMap(v => if v.sizeIs >= n then IO.pure(v) else IO.sleep(20.millis) *> awaitRolls(n))
         .timeoutTo(5.seconds, IO.raiseError(RuntimeException(s"roll #$n never happened")))
     GameRoom
-      .create(seats, recordingDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, recordingDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll1 =>
-            val path1 = leafPath(roll1.legalMoves.get)
+            val path1 = leafPath(roll1.legalMoves)
             val other = if roll1.seat == Seat.White then Seat.Black else Seat.White
             for
               // Turn 1 completes with a draw offer; turn 2 opens as the pre-roll gate, no dice rolled yet.
@@ -972,12 +974,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer standing flag: rider and flag both set deliver exactly one offer"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll1 =>
-            val path1 = leafPath(roll1.legalMoves.get)
+            val path1 = leafPath(roll1.legalMoves)
             for
               armRes <- room.armDrawOffer(roll1.seat, armed = true)
               _ = assertEquals(armRes, DrawOfferArmed(armed = true))
@@ -993,12 +995,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer standing flag: arm during opponent's turn then forced pass delivers the offer"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll1 =>
-            val path1 = leafPath(roll1.legalMoves.get)
+            val path1 = leafPath(roll1.legalMoves)
             val other = if roll1.seat == Seat.White then Seat.Black else Seat.White
             for
               // Arm the opponent (other) while roll1.seat is on move
@@ -1019,7 +1021,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer standing flag: arm then king capture discards the offer"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
@@ -1041,13 +1043,13 @@ class GameRoomSuite extends munit.CatsEffectSuite:
       .create(
         seats,
         movableDice,
-        tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue, drawReofferTurns = 3)
+        tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, drawReofferTurns = 3)
       )
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll1 =>
-            val path1 = leafPath(roll1.legalMoves.get)
+            val path1 = leafPath(roll1.legalMoves)
             val other = if roll1.seat == Seat.White then Seat.Black else Seat.White
             for
               // Turn 1: White offers draw
@@ -1074,7 +1076,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer standing flag: toggle limit enforced (10 changes per seat per turn)"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
@@ -1101,12 +1103,12 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer standing flag: responder decline clears responder's own flag"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
           firstMovableRoll(room).flatMap { roll1 =>
-            val path1 = leafPath(roll1.legalMoves.get)
+            val path1 = leafPath(roll1.legalMoves)
             val other = if roll1.seat == Seat.White then Seat.Black else Seat.White
             for
               // Black (other) arms standing flag while White is on move
@@ -1125,7 +1127,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer standing flag: by default the right passes to the decliner and does not return on its own"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
@@ -1133,7 +1135,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
             val offerer = roll1.seat
             val other   = if offerer == Seat.White then Seat.Black else Seat.White
             for
-              _ <- room.submitTurn(offerer, leafPath(roll1.legalMoves.get), offerDraw = true)
+              _ <- room.submitTurn(offerer, leafPath(roll1.legalMoves), offerDraw = true)
               _ <- room.respondDraw(other, accept = false)
               // The offerer completes several more turns; the right still belongs to the opponent.
               _ <- List.fill(3)(()).traverse_ { _ =>
@@ -1155,7 +1157,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer standing flag: re-arming the value a seat already holds is free"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
@@ -1173,7 +1175,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("draw offer standing flag: the toggle budget is reset for the seat whose turn begins"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap {
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>
@@ -1185,7 +1187,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
               spent <- room.armDrawOffer(waiting, armed = true)
               _ = assertEquals(spent.reason, Some("too many draw toggles"))
               // The turn passes to it; the new turn must come with a fresh budget.
-              _       <- room.submitTurn(roll.seat, leafPath(roll.legalMoves.get))
+              _       <- room.submitTurn(roll.seat, leafPath(roll.legalMoves))
               renewed <- room.armDrawOffer(waiting, armed = true)
             yield assertEquals(renewed, DrawOfferArmed(armed = true))
           }
@@ -1274,7 +1276,7 @@ class GameRoomSuite extends munit.CatsEffectSuite:
 
   test("respondDraw refuses 'not your turn' when off-turn or dice not pending"):
     GameRoom
-      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds, maxInlinePaths = Int.MaxValue))
+      .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))
       .flatMap:
         case Left(error) => IO.raiseError(RuntimeException(s"room creation failed: $error"))
         case Right(room) =>

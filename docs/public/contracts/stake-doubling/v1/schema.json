@@ -213,7 +213,11 @@
         "commit": { "$ref": "#/$defs/Commit" },
         "seed": { "type": ["string", "null"] },
         "clientSeeds": { "type": ["object", "null"] },
-        "legalMoves": { "type": "null" },
+        "legalMoves": {
+          "type": "null",
+          "deprecated": true,
+          "description": "Historical pre-roll snapshots may include null. Play API v1.0.0 omits this field."
+        },
         "players": { "type": ["object", "null"] },
         "rated": { "const": false },
         "drawOffer": { "type": ["object", "null"] },

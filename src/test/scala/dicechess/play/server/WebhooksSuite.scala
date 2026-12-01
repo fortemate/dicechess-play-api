@@ -591,7 +591,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
 
   // ── delivery: full games ─────────────────────────────────────────────────────
 
-  test("the default sends null legalMoves in webhook state and keeps the full tree queryable"):
+  test("webhook state omits legalMoves and keeps the full tree queryable"):
     for
       registry <- dicechess.play.Main.registryFor(GameStore.noop, None)
       store    <- WebhookStore.inMemory
@@ -624,7 +624,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
         for
           _    <- webhooks.attachSweep
           body <- received.get.timeout(10.seconds)
-          _ = assertEquals(body.hcursor.downField("state").downField("legalMoves").focus, Some(Json.Null))
+          _ = assertEquals(body.hcursor.downField("state").downField("legalMoves").focus, None)
           _ = assertEquals(body.hcursor.downField("state").get[String]("rulesVersion"), Right(RulesVersion.value))
           over <- room.result.timeout(10.seconds)
           _ = assertEquals(over.termination, Termination.Resign)

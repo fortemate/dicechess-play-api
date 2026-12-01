@@ -694,7 +694,7 @@ paths:
     get:
       tags: [Discovery]
       summary: Get legal moves (public)
-      description: The single source of the full legal-move tree for the pending roll, never capped. Inline copies in events, snapshots, and webhook state are deprecated and null at the default configuration.
+      description: The single source of the full legal-move tree for the pending roll, never capped. Snapshots, events, and webhook state omit the inline tree.
       security: []
       parameters: [{ $ref: '#/components/parameters/GameId' }]
       responses:
@@ -2231,10 +2231,6 @@ components:
         mayOfferDraw:
           type: [boolean, 'null']
           description: Whether the active player is allowed to offer a draw this turn under anti-spam alternation.
-        legalMoves:
-          anyOf: [{ $ref: '#/components/schemas/MoveTree' }, { type: 'null' }]
-          deprecated: true
-          description: Deprecated inline copy shared by snapshots, GET /games/{id}, and webhook state; always null at the default configuration. Read the full tree from GET /games/{id}/moves.
         players:
           anyOf: [{ $ref: '#/components/schemas/Players' }, { type: 'null' }]
           description: Both seats' public faces; may be absent.
@@ -2336,7 +2332,7 @@ components:
       description: >
         A prefix tree of UCI micro-moves. Each key is a micro-move; its value is the tree of legal
         continuations. A leaf ({}) is a complete legal turn. An empty top-level tree means a forced
-        pass. Read the tree from GET /games/{id}/moves. Deprecated inline copies are null at the default configuration.
+        pass. Read the tree from GET /games/{id}/moves.
       additionalProperties:
         $ref: '#/components/schemas/MoveTree'
     LeaderRow:

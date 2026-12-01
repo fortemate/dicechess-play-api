@@ -235,7 +235,7 @@ class PlayRoutesSuite extends munit.CatsEffectSuite:
         assertEquals(idle.legalMoves, MoveTree.empty)
         assertEquals(missing, Status.NotFound)
 
-  test("by default GET /games/{id}/moves serves the full tree while snapshots carry null"):
+  test("GET /games/{id}/moves serves the full tree while snapshots omit the inline field"):
     val resources =
       for
         port <- server
@@ -271,7 +271,7 @@ class PlayRoutesSuite extends munit.CatsEffectSuite:
               .timeoutTo(10.seconds, IO.raiseError(RuntimeException("no movable roll became pending")))
               .flatTap { _ =>
                 http.expect[Json](httpBase / "games" / created.gameId).map { snapshot =>
-                  assertEquals(snapshot.hcursor.downField("legalMoves").focus, Some(Json.Null))
+                  assertEquals(snapshot.hcursor.downField("legalMoves").focus, None)
                   assertEquals(snapshot.hcursor.get[String]("rulesVersion"), Right(RulesVersion.value))
                 }
               }

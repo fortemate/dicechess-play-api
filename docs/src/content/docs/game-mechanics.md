@@ -69,7 +69,7 @@ Reading the tree:
 
 [`GET /games/{id}/moves`](../reference/rest/#get-legal-moves) is the **single source of the tree**: public, complete, and never capped. Its response includes `version`, `dfen`, and `dicePending`. Match `version` and `dfen` to the roll you are answering; if they differ, refresh the state before choosing a turn. When `dicePending` is false, the endpoint returns an empty tree.
 
-The inline `DiceRolled.legalMoves` and `Snapshot.state.legalMoves` fields (also in `GET /games/{id}` and webhook `state`) are **deprecated**. They remain nullable for compatibility and are always `null` at the default configuration, including forced passes. A null inline field says nothing about whether moves exist: fetch the endpoint whenever it is your pending turn. A positive operator override of `PLAY_MAX_INLINE_TURN_PATHS` can temporarily enable legacy inline copies; clients must use the endpoint regardless.
+Play API v1.0.0 omits inline move trees from roll events, snapshots, and webhook state. Fetch the endpoint on a pending turn and verify the response belongs to that roll.
 
 A complete random bot is therefore: read the tree, walk root→leaf picking a random child at each node, and `POST` the path — no engine, no DFEN parsing. That is exactly what [`examples/random_bot.py`](https://github.com/rabestro/dicechess-play-api/blob/main/docs/examples/random_bot.py) does, end to end, in ~100 lines.
 

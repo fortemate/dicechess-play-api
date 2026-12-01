@@ -136,9 +136,6 @@ object Main extends IOApp.Simple:
           IO.fromEither(server.LaboratoryConfig.fromEnv(sys.env).leftMap(new IllegalArgumentException(_)))
             .flatMap(LaboratoryRuntime.run)
 
-  private[play] def maxInlineTurnPathsFrom(raw: Option[String]): Int =
-    raw.flatMap(_.toIntOption).filter(_ >= 0).getOrElse(GameRoom.DefaultMaxInlineTurnPaths)
-
   /** The registry as production builds it, lifted out of [[serve]] so a test can exercise the REAL wiring instead of
     * restating it. That matters here specifically: both resolvers are seat-face lookups that only ever run against a
     * database, so a suite that re-declares this composition proves the queries work and proves nothing about whether
@@ -151,19 +148,17 @@ object Main extends IOApp.Simple:
     */
   private[play] def registryFor(
       store: GameStore,
-      pgStore: Option[PgGameStore],
-      maxInlinePaths: Int = maxInlineTurnPathsFrom(sys.env.get("PLAY_MAX_INLINE_TURN_PATHS"))
+      pgStore: Option[PgGameStore]
   ): IO[GameRegistry] =
     // The bounds of games by link that wait for both seats (#334). An invalid value stops the boot here, before any
     // game exists, rather than shipping a limit nobody configured.
     IO.fromEither(GameRegistry.Invitations.fromEnv(sys.env).leftMap(new IllegalArgumentException(_)))
       .flatMap: invitations =>
-        registryWith(store, pgStore, maxInlinePaths, invitations)
+        registryWith(store, pgStore, invitations)
 
   private def registryWith(
       store: GameStore,
       pgStore: Option[PgGameStore],
-      maxInlinePaths: Int,
       invitations: GameRegistry.Invitations
   ): IO[GameRegistry] =
     GameRegistry.create(
@@ -172,7 +167,6 @@ object Main extends IOApp.Simple:
       // once at boot and logged by `serve`, so an operator can see which population a deployment is producing.
       ratingPolicy = RatingPolicy.fromEnv,
       tuning = GameRoom.RoomTuning(
-        maxInlinePaths = maxInlinePaths,
         // ADR 006 decision 1 leaves one number open: after how many of its own turns a seat's right to offer a draw
         // returns without the opponent offering. No governing body defines it for Dice Chess, so it is an operator
         // setting; anything but a positive integer keeps the shipped rule, where the right only ever passes.

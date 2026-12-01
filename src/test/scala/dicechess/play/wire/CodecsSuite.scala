@@ -88,12 +88,10 @@ class CodecsSuite extends munit.FunSuite:
       clientSeeds = Some(ClientSeeds("w-seed", "b-seed"))
     )
     roundtrip[GameEvent](GameEvent.Snapshot(9L, endedPs, Nil))
-    val tree = MoveTree(Map("e2e4" -> MoveTree(Map("g1f3" -> MoveTree.empty)), "a2a3" -> MoveTree.empty))
-    roundtrip[GameEvent](
-      GameEvent.DiceRolled(1L, Seat.White, List(1, 2, 6), "dfen", Some(Clocks(180000, 175000)), Some(tree))
-    )
+    val historical = ps.asJson.mapObject(_.add("legalMoves", MoveTree.empty.asJson))
+    assertEquals(historical.as[PublicGameState], Right(ps.copy(legalMoves = Some(MoveTree.empty))))
+    assertEquals(ps.copy(legalMoves = Some(MoveTree.empty)).asJson.hcursor.downField("legalMoves").focus, None)
     roundtrip[GameEvent](GameEvent.DiceRolled(5L, Seat.Black, List(4), "dfen2", None, None))
-    roundtrip[GameEvent](GameEvent.DiceRolled(6L, Seat.Black, List(1, 1, 1), "dfen3", None, Some(MoveTree.empty)))
     roundtrip[GameEvent](
       GameEvent.GameEnded(
         9L,
@@ -172,22 +170,26 @@ class CodecsSuite extends munit.FunSuite:
           Some(Clocks(180000, 175000)),
           Some(MoveTree(Map("e2e4" -> MoveTree(Map("g1f3" -> MoveTree.empty)), "a2a3" -> MoveTree.empty)))
         ): GameEvent).asJson.noSpaces,
-      """{"DiceRolled":{"v":1,"seat":"White","dice":[2,3,6],"dfen":"fen","clocks":{"white":180000,"black":175000},"legalMoves":{"a2a3":{},"e2e4":{"g1f3":{}}}}}"""
+      """{"DiceRolled":{"v":1,"seat":"White","dice":[2,3,6],"dfen":"fen","clocks":{"white":180000,"black":175000}}}"""
     )
-    // Unlimited games carry no clocks: the field is present and null (Circe's default for None). A null legalMoves
-    // is the default for the deprecated inline copy — the full tree is at GET /games/{id}/moves.
+    // Unlimited games carry no clocks: the field is present and null (Circe's default for None).
     assertEquals(
       (GameEvent.DiceRolled(1L, Seat.White, List(2, 3, 6), "fen", None, None): GameEvent).asJson.noSpaces,
-      """{"DiceRolled":{"v":1,"seat":"White","dice":[2,3,6],"dfen":"fen","clocks":null,"legalMoves":null}}"""
+      """{"DiceRolled":{"v":1,"seat":"White","dice":[2,3,6],"dfen":"fen","clocks":null}}"""
     )
-    // The empty tree is a forced pass the server plays itself — distinct from null (elided by the cap).
+    // A forced-pass tree is also omitted from the wire event.
     assertEquals(
       (GameEvent
         .DiceRolled(2L, Seat.Black, List(6, 6, 6), "fen", None, Some(MoveTree.empty)): GameEvent).asJson.noSpaces,
-      """{"DiceRolled":{"v":2,"seat":"Black","dice":[6,6,6],"dfen":"fen","clocks":null,"legalMoves":{}}}"""
+      """{"DiceRolled":{"v":2,"seat":"Black","dice":[6,6,6],"dfen":"fen","clocks":null}}"""
     )
-    // A bot that only knows the pre-legalMoves protocol still decodes today's events (the field is additive), and a
-    // recorded pre-upgrade event still decodes today (absent key -> None).
+    // Historical records may contain an inline tree.
+    assertEquals(
+      decode[GameEvent](
+        """{"DiceRolled":{"v":2,"seat":"Black","dice":[6,6,6],"dfen":"fen","clocks":null,"legalMoves":{}}}"""
+      ),
+      Right(GameEvent.DiceRolled(2L, Seat.Black, List(6, 6, 6), "fen", None, Some(MoveTree.empty)))
+    )
     assertEquals(
       decode[GameEvent]("""{"DiceRolled":{"v":1,"seat":"White","dice":[2,3,6],"dfen":"fen","clocks":null}}"""),
       Right(GameEvent.DiceRolled(1L, Seat.White, List(2, 3, 6), "fen", None, None))
@@ -239,7 +241,7 @@ class CodecsSuite extends munit.FunSuite:
     )
     assertEquals(
       (GameEvent.Snapshot(9L, terminal, Nil): GameEvent).asJson.noSpaces,
-      """{"Snapshot":{"v":9,"state":{"version":9,"dfen":"fen","activeSeat":"White","dicePending":false,"status":{"Ended":{"over":{"result":{"Win":{"side":"White"}},"termination":"KingCaptured"}}},"timeControl":{"Unlimited":{}},"clocks":null,"commit":"c0ffee","seed":"ab12","clientSeeds":{"white":"w","black":"b"},"legalMoves":null,"players":null,"rated":null,"ratingDomain":null,"drawOffer":null,"mayOfferDraw":null,"mayOfferDrawBy":null,"rulesVersion":"rules-fixture"},"history":[]}}"""
+      """{"Snapshot":{"v":9,"state":{"version":9,"dfen":"fen","activeSeat":"White","dicePending":false,"status":{"Ended":{"over":{"result":{"Win":{"side":"White"}},"termination":"KingCaptured"}}},"timeControl":{"Unlimited":{}},"clocks":null,"commit":"c0ffee","seed":"ab12","clientSeeds":{"white":"w","black":"b"},"players":null,"rated":null,"ratingDomain":null,"drawOffer":null,"mayOfferDraw":null,"mayOfferDrawBy":null,"rulesVersion":"rules-fixture"},"history":[]}}"""
     )
 
   test("Seek and Players pin their wire shapes (who a lobby row / board is looking at)"):

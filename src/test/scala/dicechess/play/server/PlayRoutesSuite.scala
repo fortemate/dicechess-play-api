@@ -41,14 +41,10 @@ class PlayRoutesSuite extends munit.CatsEffectSuite:
   /** An Ember server on an ephemeral port; yields the bound port. A short reconnect grace keeps the disconnect test
     * fast — a dropped player forfeits shortly after the socket closes rather than after the production grace.
     */
-  private def server: Resource[IO, Int] = serverWithInlineCap(GameRoom.DefaultMaxInlineTurnPaths)
-
-  private def serverWithInlineCap(maxInlinePaths: Int): Resource[IO, Int] =
+  private def server: Resource[IO, Int] =
     for
-      registry <- Resource.eval(
-        GameRegistry.create(tuning = GameRoom.RoomTuning(disconnectGrace = 500.millis, maxInlinePaths = maxInlinePaths))
-      )
-      srv <- EmberServerBuilder
+      registry <- Resource.eval(GameRegistry.create(tuning = GameRoom.RoomTuning(disconnectGrace = 500.millis)))
+      srv      <- EmberServerBuilder
         .default[IO]
         .withHost(host"127.0.0.1")
         .withPort(port"0")

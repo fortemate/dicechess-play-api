@@ -232,8 +232,7 @@ final case class PublicGameState(
     seed: Option[String],
     // The client seeds folded into the dice, revealed together with `seed` (so both are `None` while active).
     clientSeeds: Option[ClientSeeds],
-    // Deprecated inline copy, `None` by default. Fetch the full tree via `GET /games/{id}/moves`.
-    // A positive configured inline cap enables the legacy copy while a roll is pending and within that cap.
+    // Kept for decoding historical snapshots. Fetch the full tree via `GET /games/{id}/moves`.
     legalMoves: Option[MoveTree] = None,
     // The public faces of both seats — who a board or spectator is looking at (bots by name, humans anonymous).
     players: Option[Players] = None,
@@ -266,9 +265,8 @@ final case class PublicGameState(
     startup: Option[PublicStartup] = None
 )
 
-/** The full legal-move tree for a game's pending roll, served by `GET /games/{id}/moves` — never capped, unlike the
-  * inline `legalMoves` on `PublicGameState`/`DiceRolled`. `version` and `dfen` tie the tree to the roll it answers; the
-  * tree is empty when `dicePending` is false (between turns / game over) or the roll is a forced pass.
+/** The full legal-move tree for a game's pending roll, served by `GET /games/{id}/moves`. Match `version` and `dfen` to
+  * the pending roll before using the tree. The tree is empty between turns, after game over, or on a forced pass.
   */
 final case class GameMoves(version: Long, dfen: String, dicePending: Boolean, legalMoves: MoveTree)
 
@@ -321,8 +319,7 @@ enum GameEvent:
   // `history` is every completed turn so far, so a client that (re)joins mid-game renders the whole move list, not
   // just what happens after it connected. Atomically consistent with `v` — no separate fetch, no version race.
   case Snapshot(v: Long, state: PublicGameState, history: List[SnapshotTurn])
-  // Deprecated `legalMoves` is `None` by default; a positive configured cap enables the legacy copy up to the inline
-  // cap. Read turns from `GET /games/{id}/moves`; forced passes also carry `None` at the default cap.
+  // `legalMoves` is kept for decoding historical events. Read the current tree from `GET /games/{id}/moves`.
   case DiceRolled(
       v: Long,
       seat: Seat,

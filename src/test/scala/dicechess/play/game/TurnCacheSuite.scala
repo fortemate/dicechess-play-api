@@ -8,8 +8,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
 
 class TurnCacheSuite extends munit.CatsEffectSuite:
-  private def pendingRoll(builds: AtomicInteger): GameRoom.Session =
-    val state = EngineOps.withDice(EngineOps.parse(EngineOps.InitialDfen).toOption.get, List(1, 2, 3))
+  private def pendingRoll(builds: AtomicInteger, faces: List[Int] = List(1, 2, 3)): GameRoom.Session =
+    val state = EngineOps.withDice(EngineOps.parse(EngineOps.InitialDfen).toOption.get, faces)
     val turns = EngineOps.legalMovePaths(state).map(path => path.map(EngineOps.toUci) -> path).toMap
     val cache = new GameRoom.TurnCache(
       turns, {
@@ -31,15 +31,14 @@ class TurnCacheSuite extends munit.CatsEffectSuite:
       turnCache = cache
     )
 
-  test("a pending roll with cap zero serves snapshots and validates paths without building its tree"):
+  test("a pending roll serves snapshots and caches validation paths without building its tree"):
     val builds = new AtomicInteger()
     val roll   = pendingRoll(builds)
     val path   = roll.turnCache.turns.keys.head
     assert(path.nonEmpty)
     assert(roll.turnCache.turns.get(path).exists(_.nonEmpty))
-    assertEquals(roll.turnCache.inline(0), None)
-    assertEquals(roll.publicAt(Duration.Zero, 0).legalMoves, None)
-    assertEquals(roll.copy(version = 2L).publicAt(Duration.Zero, 0).legalMoves, None)
+    assertEquals(roll.publicAt(Duration.Zero).legalMoves, None)
+    assertEquals(roll.copy(version = 2L).publicAt(Duration.Zero).legalMoves, None)
     assertEquals(builds.get(), 0)
 
   test("concurrent full-tree readers build once and share the same tree across session copies"):
@@ -55,28 +54,14 @@ class TurnCacheSuite extends munit.CatsEffectSuite:
         assertEquals(builds.get(), 1)
         assert(trees.forall(_ eq trees.head))
         assertEquals(trees.head, MoveTree.fromPaths(roll.turnCache.turns.keys.toList))
-        assertEquals(roll.publicAt(Duration.Zero, 0).legalMoves, None)
+        assertEquals(roll.publicAt(Duration.Zero).legalMoves, None)
       }
 
-  test("the default elides small rolls without building a tree; a positive cap includes its boundary"):
+  test("a forced pass serves snapshots without building its empty tree"):
     val builds = new AtomicInteger()
-    val roll   = pendingRoll(builds)
-    val count  = roll.turnCache.turns.size
-    assert(count > 1)
-    assertEquals(roll.publicAt(Duration.Zero, GameRoom.DefaultMaxInlineTurnPaths).legalMoves, None)
+    val roll   = pendingRoll(builds, List(6, 6, 6))
+    assert(roll.turnCache.turns.isEmpty)
+    assertEquals(roll.publicAt(Duration.Zero).legalMoves, None)
     assertEquals(builds.get(), 0)
-    assertEquals(roll.turnCache.inline(count - 1), None)
-    assertEquals(builds.get(), 0)
-    assertEquals(roll.turnCache.inline(count), Some(roll.turnCache.tree))
-    assertEquals(roll.publicAt(Duration.Zero, count).legalMoves, Some(roll.turnCache.tree))
-    assertEquals(builds.get(), 1)
-
-  test("cap zero elides forced passes without building even an empty tree"):
-    val builds = new AtomicInteger()
-    val cache  = new GameRoom.TurnCache(Map.empty, { builds.incrementAndGet(); MoveTree.empty })
-    assertEquals(cache.inline(0), None)
-    assertEquals(builds.get(), 0)
-    assertEquals(cache.inline(GameRoom.DefaultMaxInlineTurnPaths), None)
-    assertEquals(builds.get(), 0)
-    assertEquals(cache.inline(1), Some(MoveTree.empty))
+    assertEquals(roll.turnCache.tree, MoveTree.empty)
     assertEquals(builds.get(), 1)

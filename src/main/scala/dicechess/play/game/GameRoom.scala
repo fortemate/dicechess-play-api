@@ -49,7 +49,6 @@ final class GameRoom private (
     graceFibers: Ref[IO, Map[Seat, Fiber[IO, Throwable, Unit]]],
     disconnectGrace: FiniteDuration,
     seedGrace: FiniteDuration,
-    maxInlinePaths: Int,
     persist: GameSnapshot => IO[Unit],
     mode: Durability,
     stalledRef: Ref[IO, Boolean],
@@ -73,7 +72,7 @@ final class GameRoom private (
         val snapshot =
           Stream.eval(
             (stateRef.get, IO.monotonic)
-              .mapN((s, now) => GameEvent.Snapshot(s.version, s.publicAt(now, maxInlinePaths), snapshotHistory(s)))
+              .mapN((s, now) => GameEvent.Snapshot(s.version, s.publicAt(now), snapshotHistory(s)))
           )
         val live = Stream.fromQueueUnterminated(sub.queue)
         (snapshot ++ live)
@@ -221,7 +220,7 @@ final class GameRoom private (
       stateRef.get.map: s =>
         if s.status != GameStatus.Active then None
         else
-          val pub      = s.publicAt(now, maxInlinePaths)
+          val pub      = s.publicAt(now)
           val decision = Option.when(s.pendingDrawOffer.exists(_ != seat))("drawResponse")
           val mayOffer = s.mayOffer(seat)
           val armed    = s.armedDrawOffer.getOrElse(seat, false)
@@ -450,7 +449,7 @@ final class GameRoom private (
           version =>
             GameEvent.Snapshot(
               version,
-              active.copy(version = version).publicAt(mono, maxInlinePaths),
+              active.copy(version = version).publicAt(mono),
               snapshotHistory(active)
             )
         )
@@ -581,14 +580,13 @@ final class GameRoom private (
 
   /** Current public state (for a REST snapshot or a freshly-joining client). */
   def snapshot: IO[PublicGameState] =
-    (stateRef.get, IO.monotonic).mapN((s, now) => s.publicAt(now, maxInlinePaths))
+    (stateRef.get, IO.monotonic).mapN((s, now) => s.publicAt(now))
 
-  def resync: IO[GameEvent] = (stateRef.get, IO.monotonic).mapN((s, now) =>
-    GameEvent.Snapshot(s.version, s.publicAt(now, maxInlinePaths), snapshotHistory(s))
-  )
+  def resync: IO[GameEvent] =
+    (stateRef.get, IO.monotonic).mapN((s, now) => GameEvent.Snapshot(s.version, s.publicAt(now), snapshotHistory(s)))
 
-  /** The full legal-move tree for the pending roll — never capped, unlike the inline `legalMoves` on the events (see
-    * `GET /games/{id}/moves`). Empty when no roll is pending or the roll is a forced pass.
+  /** The full legal-move tree for the pending roll (`GET /games/{id}/moves`). Empty when no roll is pending or the roll
+    * is a forced pass.
     */
   def legalMoves: IO[GameMoves] =
     stateRef.get.map: s =>
@@ -755,8 +753,7 @@ final class GameRoom private (
         .flatMap: now =>
           emit(
             rebound,
-            v =>
-              GameEvent.Snapshot(v, rebound.copy(version = v).publicAt(now, maxInlinePaths), snapshotHistory(rebound))
+            v => GameEvent.Snapshot(v, rebound.copy(version = v).publicAt(now), snapshotHistory(rebound))
           )
         .flatMap(_ => reply.complete(true).void)
 
@@ -1061,11 +1058,10 @@ final class GameRoom private (
     )
     // The new mover's clock has not started ticking yet (startClock runs below), so these are the banks at turn start —
     // including the increment just credited to the side that completed the previous turn.
-    val inline   = cache.inline(maxInlinePaths)
     val emitRoll =
       IO.monotonic.flatMap: now =>
         val clocks = liveClocks(s1, now)
-        emit(s1, v => GameEvent.DiceRolled(v, seat, dice, EngineOps.serialize(rolled), clocks, inline))
+        emit(s1, v => GameEvent.DiceRolled(v, seat, dice, EngineOps.serialize(rolled), clocks, None))
 
     emitRoll.flatMap: s2 =>
       if cache.turns.nonEmpty then adjustClockForTurn(s2, s0, seat)
@@ -1513,11 +1509,6 @@ object GameRoom:
   private val MinSeedChars = 16
   private val MaxSeedChars = 256
 
-  /** Inline trees are deprecated and disabled by default, including on forced passes. A positive configured cap enables
-    * the legacy copies; `GET /games/{id}/moves` always serves the full tree, regardless of the cap.
-    */
-  val DefaultMaxInlineTurnPaths: Int = 0
-
   /** `drawReofferTurns` value meaning the right to offer a draw never returns on its own: once a seat's offer has been
     * delivered, only the opponent may offer next, until they offer in turn. This is the model ADR 006 calls a passing
     * right, the same shape as the doubling cube's ownership, and it is what shipped before #105.
@@ -1538,7 +1529,6 @@ object GameRoom:
       idleCheck: FiniteDuration = DefaultIdleCheck,
       disconnectGrace: FiniteDuration = DefaultDisconnectGrace,
       seedGrace: FiniteDuration = DefaultSeedGrace,
-      maxInlinePaths: Int = DefaultMaxInlineTurnPaths,
       drawReofferTurns: Int = DefaultDrawReofferTurns,
       // The wall clock a game by link reads its join deadline from (#334). Tests inject a controllable one, like the
       // rematch gate's `InitialJoinGate.now`.
@@ -1595,14 +1585,11 @@ object GameRoom:
     */
   private[play] val MaxDrawTogglesPerTurn: Int = 10
 
-  /** The UCI index is eager; the wire tree is built at most once, on its first inline or endpoint read. Scala's
+  /** The UCI index is eager. The wire tree is built at most once, on its first read by `legalMoves`. Scala's
     * thread-safe lazy val also covers readers outside the room's writer fiber. Session copies share this cache.
     */
   final private[play] class TurnCache(val turns: Map[List[String], List[Move]], buildTree: => MoveTree):
     lazy val tree: MoveTree = buildTree
-
-    def inline(maxPaths: Int): Option[MoveTree] =
-      Option.when(maxPaths > 0 && turns.sizeIs <= maxPaths)(tree)
 
   private[play] object TurnCache:
     val empty: TurnCache = new TurnCache(Map.empty, MoveTree.empty)
@@ -1822,7 +1809,7 @@ object GameRoom:
 
     def dicePending: Boolean = pending && !isDrawPending
 
-    def publicAt(now: FiniteDuration, maxInlinePaths: Int): PublicGameState =
+    def publicAt(now: FiniteDuration): PublicGameState =
       val (revealed, seeds) = status match
         case GameStatus.Ended(_) if lab.forall(_.fairnessRevealed) => (Some(dice.reveal), Some(clientSeedsRevealed))
         case _                                                     => (None, None)
@@ -1857,7 +1844,7 @@ object GameRoom:
         dice.commit,
         revealed,
         seeds,
-        Option.when(dicePending)(turnCache.inline(maxInlinePaths)).flatten,
+        None,
         // The public faces of the seats: bots by name, registered players by nickname, guests anonymous. The guest
         // rule (and the rating-only-on-a-named-face rule) lives in `PublicPlayer.ofExternalId`, not here.
         (players.get(Seat.White), players.get(Seat.Black))
@@ -2201,7 +2188,6 @@ object GameRoom:
       graceFibers,
       tuning.disconnectGrace,
       tuning.seedGrace,
-      tuning.maxInlinePaths,
       persistence.save,
       persistence.durability,
       stalled,

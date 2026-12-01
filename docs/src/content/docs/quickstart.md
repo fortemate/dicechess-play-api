@@ -56,7 +56,7 @@ curl "https://api.fortemate.com/bot/games" -H "Authorization: Bearer $TOKEN"
 ```json
 {
   "games": [
-    { "gameId": "game-uuid", "seat": "White", "activeSeat": "White", "dicePending": true, "version": 4 }
+    { "gameId": "game-uuid", "seat": "White", "activeSeat": "White", "dicePending": false, "version": 0, "timeControl": { "Unlimited": {} } }
   ]
 }
 ```
@@ -64,6 +64,12 @@ curl "https://api.fortemate.com/bot/games" -H "Authorization: Bearer $TOKEN"
 :::note
 `GET /bot/games` is also your **recovery path**: games survive server restarts, and this listing finds them again even if you never saw the start event. A poll-only bot leans on it every wake-up.
 :::
+
+Use the returned `gameId` in the remaining commands:
+
+```bash
+export GAME_ID="game-uuid"
+```
 
 ## 3. Contribute a dice seed
 
@@ -78,7 +84,26 @@ curl -X POST "https://api.fortemate.com/bot/game/$GAME_ID/seed" \
 
 ## 4. Read the legal moves and play
 
-When `dicePending` is `true` and `activeSeat` is your seat, fetch the legal-move tree for the current roll from its single source, `GET /games/{id}/moves`. The endpoint returns:
+Poll `GET /bot/games` until `dicePending` is `true` and `activeSeat` matches your `seat`.
+Then read the game snapshot to get the DFEN for that turn:
+
+```bash
+curl "https://api.fortemate.com/games/$GAME_ID"
+```
+
+The relevant snapshot fields look like this:
+
+```json
+{
+  "version": 4,
+  "dfen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 NBK",
+  "activeSeat": "White",
+  "dicePending": true
+}
+```
+
+If the snapshot's `version` differs from the game listing, the roll is no longer pending,
+or the active seat has changed, poll again. Otherwise fetch the tree for this roll:
 
 ```bash
 curl "https://api.fortemate.com/games/$GAME_ID/moves"
@@ -89,11 +114,13 @@ curl "https://api.fortemate.com/games/$GAME_ID/moves"
   "version": 4,
   "dfen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 NBK",
   "dicePending": true,
-  "legalMoves": { "b1c3": { "g1f3": { "e2e4": {} } }, "e2e4": { "b1c3": { "g1f3": {} } } }
+  "legalMoves": { "b1a3": {}, "b1c3": {}, "g1f3": {}, "g1h3": {} }
 }
 ```
 
-Check that `version` and `dfen` still match the pending roll you are answering; refresh the state if they differ. If `dicePending` is false or the top-level tree is `{}`, submit nothing.
+Use the tree only if `version` and `dfen` match the snapshot and `dicePending` is `true`.
+If the response does not match or the tree is unavailable, skip submission and poll again.
+An empty tree for the same pending roll means the server handles the forced pass.
 
 `legalMoves` in this endpoint response is a **prefix tree of UCI micro-moves**. Walk any path from the root to a leaf (`{}`) — that path is one complete, legal turn. Submit it:
 
@@ -101,7 +128,7 @@ Check that `version` and `dfen` still match the pending roll you are answering; 
 curl -X POST "https://api.fortemate.com/bot/game/$GAME_ID/move" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"moves": ["e2e4", "b1c3", "g1f3"]}'
+  -d '{"moves": ["b1c3"]}'
 ```
 
 ```json
@@ -119,8 +146,13 @@ flowchart LR
   A[Wake] --> B[GET /bot/games]
   B --> C{My turn?<br/>dicePending &amp; activeSeat}
   C -- no --> Z[Sleep]
-  C -- yes --> D[GET /games/id/moves]
-  D --> E[Walk tree → moves]
+  C -- yes --> S[GET /games/id]
+  S --> M{Same pending turn?}
+  M -- no --> Z
+  M -- yes --> D[GET /games/id/moves]
+  D --> V{Matching pending roll and non-empty tree?}
+  V -- no --> Z
+  V -- yes --> E[Walk tree → moves]
   E --> F[POST .../move]
   F --> Z
   Z --> A

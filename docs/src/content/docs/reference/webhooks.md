@@ -308,7 +308,11 @@ When it is your turn in any of your games and dice are revealed, the server POST
 }
 ```
 
-`state` is exactly the [`Snapshot.state`](../streaming/#snapshot) object — `dfen` (dice in its 7th field), `activeSeat`, `dicePending`, `clocks`, `commit`, `mayOfferDraw` (whether you may offer a draw under alternation anti-spam). On each `yourTurn`, read the [tree](../../game-mechanics/#legal-moves) from its single source, [`GET /games/{id}/moves`](../rest/#get-legal-moves), and match its `version` and `dfen` to the delivery before choosing moves. If they differ, the delivery is stale; do not answer it with moves from a different roll. A bot that computes turns locally must compare `state.rulesVersion` with its bundled rules version; on a mismatch or an absent/`null` value, fetch `GET /games/{id}/moves` for the authoritative tree.
+`state` is exactly the [`Snapshot.state`](../streaming/#snapshot) object — `dfen` (dice in its 7th field), `activeSeat`, `dicePending`, `clocks`, `commit`, `mayOfferDraw` (whether you may offer a draw under alternation anti-spam). On each `yourTurn`, read the [tree](../../game-mechanics/#legal-moves) from its single source, [`GET /games/{id}/moves`](../rest/#get-legal-moves), and use the tree only when its `version` and `dfen` match the delivery and `dicePending` is `true`. If the response does not match or the tree is unavailable, return a non-`200` response without moves. A matching empty tree indicates a forced pass.
+
+For Java Bot Runtime `3.0.0`, call `WebhookHandler.withLegalMovesFetch()` if your strategy uses the server tree. The handler then fetches the tree for deliveries where `state.legalMoves` is absent or `null`. See the [Java Bot Runtime turn context](https://github.com/fortemate/dicechess-bot-runtime/blob/v3.0.0/README.md#turn-context).
+
+A bot that computes turns locally must compare `state.rulesVersion` with its bundled rules version; on a mismatch or an absent/`null` value, fetch `GET /games/{id}/moves` for the authoritative tree.
 
 ### Draw decision delivery (`drawDecision`)
 

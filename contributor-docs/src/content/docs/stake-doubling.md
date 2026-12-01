@@ -199,7 +199,8 @@ action and outcome with the snapshot.
 Classic games omit `doubling` or send it as `null`; clients must treat both forms identically. Staked
 games always send the complete object. The schema describes the pre-roll shape as
 `StakedDecisionSnapshot`: the live `PublicGameState` with `doubling` present, `dicePending: false`,
-`legalMoves: null`, and nullable `clocks` (`null` on `Unlimited`, as today). Classic and post-roll
+and nullable `clocks` (`null` on `Unlimited`). Play API `v1.0.0` omits inline `legalMoves`. Historical
+pre-roll snapshots may carry `legalMoves: null`. Classic and post-roll
 snapshots keep the live `PublicGameState` shape, which gains the optional nullable `doubling` member.
 The schema fixes these fields:
 

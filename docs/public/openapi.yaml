@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Dice Chess Bot API
-  version: '1.0'
+  version: '1.0.0'
   description: >
     REST contract for connecting a bot to the Dice Chess play platform. This is the
     machine-readable companion to the guides at https://bots.fortemate.com/ (legacy: https://bots.jc.id.lv/) —
@@ -694,7 +694,10 @@ paths:
     get:
       tags: [Discovery]
       summary: Get legal moves (public)
-      description: The single source of the full legal-move tree for the pending roll, never capped. Snapshots, events, and webhook state omit the inline tree.
+      description: >
+        Returns the full legal-move tree for the pending roll. Use it when version and dfen match the
+        observed state and dicePending is true. A matching pending response with an empty tree means
+        a forced pass. Snapshots, events, and webhook state omit the inline tree.
       security: []
       parameters: [{ $ref: '#/components/parameters/GameId' }]
       responses:

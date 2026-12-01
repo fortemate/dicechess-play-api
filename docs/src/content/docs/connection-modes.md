@@ -15,7 +15,8 @@ The platform meets your bot where it lives. The same game can be played three wa
 | Identity | any | any | registered only |
 | Thinking time capped by | your clock | your clock | your clock, the server cap, **and your host's request timeout** |
 
-All three drive the same game state and submit moves the same way — they differ only in *how your bot learns it is its turn.*
+All three use the same game state. Polling and streaming clients submit moves over REST.
+A webhook bot returns its move in the callback response.
 
 ## Poll-only
 
@@ -26,9 +27,15 @@ flowchart LR
   A[Wake on timer] --> B[GET /bot/challenges → accept]
   B --> C[GET /bot/games]
   C --> D{my turn?}
-  D -- yes --> E[GET /games/id/moves → POST move]
+  D -- yes --> S[GET /games/id]
+  S --> S2{Same pending turn?}
+  S2 -- yes --> E[GET /games/id/moves]
+  S2 -- no --> F
+  E --> C2{Matching pending turn and non-empty tree?}
+  C2 -- yes --> P[POST move]
+  C2 -- no --> F
   D -- no --> F[Sleep]
-  E --> F
+  P --> F
   F --> A
 ```
 

@@ -55,7 +55,7 @@ Sent immediately on connect — the current state.
       "rulesVersion": "<rules-version>",
       "dfen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
       "activeSeat": "White",
-      "dicePending": true,
+      "dicePending": false,
       "status": { "Active": {} },
       "timeControl": { "Unlimited": {} },
       "clocks": null,
@@ -69,10 +69,7 @@ Sent immediately on connect — the current state.
       "rated": false,
       "ratingDomain": "casual"
     },
-    "history": [
-      { "seat": "White", "dice": [2, 3, 6], "moves": ["b1c3", "g1f3", "e2e4"], "fenAfter": "rnbqkbnr/pppppppp/8/8/4P3/2N2N2/PPPP1PPP/R1BQKB1R b KQkq - 0 1" },
-      { "seat": "Black", "dice": [4, 4, 5], "moves": [], "fenAfter": "rnbqkbnr/pppppppp/8/8/4P3/2N2N2/PPPP1PPP/R1BQKB1R w KQkq - 0 1" }
-    ]
+    "history": []
   }
 }
 ```
@@ -103,12 +100,12 @@ there is no need to request it again on every roll.
 }
 ```
 
-`clocks` is remaining milliseconds per side (or `null` on `Unlimited`); the side to move keeps ticking, so count down locally. On your pending turn, fetch [`GET /games/{id}/moves`](../rest/#get-legal-moves), check that the response's `version` matches `DiceRolled.v` and its `dfen` matches `DiceRolled.dfen`, and walk its tree. An empty endpoint tree (`{}`) means submit nothing.
+`clocks` is remaining milliseconds per side (or `null` on `Unlimited`); the side to move keeps ticking, so count down locally. On your pending turn, fetch [`GET /games/{id}/moves`](../rest/#get-legal-moves), and use the tree only when `version` matches `DiceRolled.v`, `dfen` matches `DiceRolled.dfen`, and `dicePending` is `true`. Refresh the state on a mismatch. A matching empty tree (`{}`) means the server handles the forced pass.
 
 ### TurnPlayed
 
 ```json
-{ "TurnPlayed": { "v": 2, "seat": "White", "moves": ["e2e4"], "fenAfter": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1" } }
+{ "TurnPlayed": { "v": 2, "seat": "White", "moves": ["b1c3"], "fenAfter": "rnbqkbnr/pppppppp/8/8/8/2N5/PPPPPPPP/R1BQKBNR b KQkq - 1 1" } }
 ```
 
 ### DrawOffered

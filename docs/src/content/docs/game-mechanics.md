@@ -1,9 +1,9 @@
 ---
 title: Game Mechanics
-description: How a turn resolves, the enforced clocks, DFEN notation, and the legal-move tree the server hands you so no bot ever implements the rules.
+description: How a turn resolves, the enforced clocks, DFEN notation, and how to fetch the server's legal-move tree.
 ---
 
-The single most important thing to know: **you never implement the rules of Dice Chess.** The server enumerates every legal turn for the current roll and puts it on the wire. Everything below explains what that data means.
+A bot can play by fetching the server's legal-move tree. Bots with their own rules engine can compute turns locally when their rules version matches the server's.
 
 ## Turn resolving
 
@@ -52,7 +52,7 @@ rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 NBK
 - Letters are sorted by die value and cased by side — uppercase for White, lowercase for Black.
 - Example: White has rolled `[2, 3, 6]` → the 7th field is `NBK`.
 
-You do not have to parse DFEN to play — the legal moves are handed to you directly — but it is the canonical position string on every event.
+DFEN is the canonical position string. Compare it with the position returned by the legal-moves endpoint before using the tree.
 
 ## Legal moves
 
@@ -67,7 +67,7 @@ Reading the tree:
 - **A node with no children (`{}`) is a complete legal turn.** Walk any root-to-leaf path and submit that path as `moves`. Every legal turn already uses the maximum number of dice (the *Maximum Micro-moves Rule* is applied for you) — except a king capture, which ends the game and is always a leaf.
 - **An empty tree (`{}` at the top level)** means the roll has no legal move: the server auto-passes, so submit nothing.
 
-[`GET /games/{id}/moves`](../reference/rest/#get-legal-moves) is the **single source of the tree**: public, complete, and never capped. Its response includes `version`, `dfen`, and `dicePending`. Match `version` and `dfen` to the roll you are answering; if they differ, refresh the state before choosing a turn. When `dicePending` is false, the endpoint returns an empty tree.
+[`GET /games/{id}/moves`](../reference/rest/#get-legal-moves) is the **single source of the tree**: public, complete, and never capped. Its response includes `version`, `dfen`, and `dicePending`. Require `version` and `dfen` to match the roll you are answering and `dicePending` to be `true` before choosing a turn. Refresh the state if the response does not match. The endpoint also returns an empty tree when `dicePending` is `false`.
 
 Play API v1.0.0 omits inline move trees from roll events, snapshots, and webhook state. Fetch the endpoint on a pending turn and verify the response belongs to that roll.
 

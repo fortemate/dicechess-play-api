@@ -5,6 +5,12 @@ description: The OpenAPI and AsyncAPI documents behind this API — browse the g
 
 Everything on this site is backed by two machine-readable specifications. They are the source the narrative pages and the generated **[REST API (OpenAPI)](../api/)** reference are checked against — and the input you feed a code generator to get a typed client in minutes.
 
+:::note[API version]
+The specs below describe Play API `v1.0.0`. For the last published `0.x` release, see the
+[`v0.13.1` OpenAPI spec](https://github.com/fortemate/dicechess-play-api/blob/v0.13.1/docs/public/openapi.yaml)
+and [`v0.13.1` AsyncAPI spec](https://github.com/fortemate/dicechess-play-api/blob/v0.13.1/docs/public/asyncapi.yaml).
+:::
+
 ## The two documents
 
 | Spec | Covers | File |

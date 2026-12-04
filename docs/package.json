@@ -16,11 +16,11 @@
     "astro": "^7.4.13",
     "astro-mermaid": "^2.2.1",
     "mermaid": "^11.17.2",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "starlight-openapi": "^0.27.1"
   },
   "devDependencies": {
     "ajv": "^8.17.1",
-    "wrangler": "^4.169.0"
+    "wrangler": "^4.169.1"
   }
 }

@@ -36,13 +36,14 @@ final case class CreateGame(
     rated: Option[Boolean] = None,
     // Asks for the waiting phase of a game by link (#334): no roll and no clock until both seats have connected. The
     // response's `startup` says whether the server granted it; a server that does not grant it starts as before.
-    awaitJoins: Option[Boolean] = None
+    awaitJoins: Option[Boolean] = None,
+    variantId: Option[String] = None
 )
 object CreateGame:
   private val codec: Codec[CreateGame] = deriveCodec
   given Codec[CreateGame]              = Codec.from(
     Decoder.instance(c =>
-      if List("variant", "labProtocolVersion").exists(key => c.downField(key).focus.exists(_.isNull)) then
+      if List("variant", "labProtocolVersion", "variantId").exists(key => c.downField(key).focus.exists(_.isNull)) then
         Left(DecodingFailure("explicit mode fields cannot be null", c.history))
       else codec(c)
     ),
@@ -51,8 +52,9 @@ object CreateGame:
         val withVariant  = if value.variant.isEmpty then fields.remove("variant") else fields
         val withProtocol =
           if value.labProtocolVersion.isEmpty then withVariant.remove("labProtocolVersion") else withVariant
-        val withRated = if value.rated.isEmpty then withProtocol.remove("rated") else withProtocol
-        if value.awaitJoins.isEmpty then withRated.remove("awaitJoins") else withRated
+        val withRated      = if value.rated.isEmpty then withProtocol.remove("rated") else withProtocol
+        val withAwaitJoins = if value.awaitJoins.isEmpty then withRated.remove("awaitJoins") else withRated
+        if value.variantId.isEmpty then withAwaitJoins.remove("variantId") else withAwaitJoins
       }
     )
   )
@@ -70,7 +72,8 @@ final case class CreatedGame(
     provenance: Option[Lab.Provenance] = None,
     // Present only when the game waits for both seats (#334). Its absence tells a client that asked for `awaitJoins`
     // that this server started the game at once.
-    startup: Option[PublicStartup] = None
+    startup: Option[PublicStartup] = None,
+    gameRules: Option[GameRules] = None
 )
 object CreatedGame:
   private val codec: Codec[CreatedGame] = deriveCodec
@@ -80,7 +83,8 @@ object CreatedGame:
       codec(value).mapObject { obj =>
         val classic =
           if value.variant.isEmpty then obj.remove("variant").remove("labProtocolVersion").remove("provenance") else obj
-        if value.startup.isEmpty then classic.remove("startup") else classic
+        val withStartup = if value.startup.isEmpty then classic.remove("startup") else classic
+        if value.gameRules.isEmpty then withStartup.remove("gameRules") else withStartup
       }
     )
   )
@@ -296,7 +300,8 @@ object PlayRoutes:
                     body.variant,
                     body.labProtocolVersion,
                     body.rated.getOrElse(false),
-                    body.awaitJoins.getOrElse(false)
+                    body.awaitJoins.getOrElse(false),
+                    body.variantId
                   )
                   .flatMap:
                     case Left(PlayRegistry.TooManyOpenInvitations) =>
@@ -315,7 +320,8 @@ object PlayRoutes:
                             snapshot.lab.map(_.provenance),
                             // Present only when the game waits for both seats (#334); a client that asked for the
                             // wait and finds no `startup` here is talking to a game that has already started.
-                            snapshot.startup
+                            snapshot.startup,
+                            snapshot.gameRules
                           )
                         )
                       )

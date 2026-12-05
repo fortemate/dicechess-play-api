@@ -3,7 +3,7 @@ package dicechess.play.store
 import cats.effect.IO
 import cats.syntax.all.*
 import dicechess.play.core.*
-import dicechess.play.game.{EngineOps, GameRoom}
+import dicechess.play.game.GameRoom
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
@@ -403,10 +403,13 @@ private[store] object PgRematchStore:
 
   private def validInitial(source: RematchSource, snapshot: GameSnapshot): Boolean =
     val tokens = snapshot.seatTokens
+    snapshot.isClassic && snapshot.validateGameRules.isRight &&
     snapshot.status == GameStatus.Active && snapshot.version == 0 && snapshot.ply == 0 && !snapshot.started &&
-    !snapshot.pending && snapshot.dfen == EngineOps.InitialDfen && snapshot.turns.isEmpty && snapshot.lastRoll.isEmpty &&
+    !snapshot.pending && snapshot.gameRules == source.conditions.gameRules &&
+    snapshot.dfen == source.conditions.initialDfen && snapshot.turns.isEmpty && snapshot.lastRoll.isEmpty &&
     snapshot.clientSeeds.isEmpty && snapshot.pendingDrawOffer.isEmpty && snapshot.lastDrawOfferer.isEmpty &&
     snapshot.players.keySet == Seats && snapshot.players.values.toSet == source.players.values.toSet &&
+    (!source.conditions.requiresColourSwap || snapshot.players == source.swappedPlayers) &&
     tokens.keySet == Seats && tokens.values.forall(_.nonEmpty) && tokens.values.toSet.size == 2 &&
     snapshot.serverSeed.matches("[0-9a-f]{64}") && snapshot.origin.contains(GameOrigin.Direct) &&
     snapshot.ladder.contains(false) && snapshot.rated.contains(source.conditions.rated) &&

@@ -7,9 +7,14 @@ import io.circe.{Codec, Encoder}
 import io.circe.generic.semiauto.deriveEncoder
 import java.time.Instant
 
-final case class RematchSettings(timeControl: TimeControl, rated: Boolean, mode: String = "classic")
+final case class RematchSettings(
+    timeControl: TimeControl,
+    rated: Boolean,
+    mode: String = "classic",
+    gameRules: Option[GameRules] = None
+)
 object RematchSettings:
-  given Encoder.AsObject[RematchSettings] = deriveEncoder
+  given Encoder.AsObject[RematchSettings] = deriveEncoder[RematchSettings].mapJsonObject(_.filter(!_._2.isNull))
 
 final case class RematchJoin(seat: Seat, token: String) derives Codec.AsObject:
   override def toString: String = s"RematchJoin($seat,<redacted>)"
@@ -43,7 +48,11 @@ object PrivateRematch:
       now,
       s.consents(seat),
       actions,
-      RematchSettings(s.source.conditions.timeControl, s.source.conditions.rated),
+      RematchSettings(
+        s.source.conditions.timeControl,
+        s.source.conditions.rated,
+        gameRules = s.source.conditions.gameRules
+      ),
       Option.when(pending)(s.deadlineAt),
       successor.map(_.gameId.value),
       successor.map(_.joinDeadlineAt),

@@ -83,7 +83,12 @@ def commit_matches(server_seed_hex: str, commit_hex: str) -> bool:
 The full verification of a finished game is then:
 
 1. Confirm `commit_matches(seed, commit)` — the revealed seed is the one committed at the start.
-2. For each roll in the game (in order, `ply = 0, 1, 2, …`), call `roll(seed, clientWhite, clientBlack, ply)` and check it equals the `dice` you saw on that `DiceRolled` event.
+2. For each roll in the game (in order, `ply = 0, 1, 2, …`), call `roll(seed, clientWhite, clientBlack, ply)`. Compare its result with the event's `dice` after applying the recorded roll policy.
+
+For friend games with `gameRules.rollPolicy: "opening-pawn"` and rules revision 1, take the first two faces from the
+derived result and prepend a pawn (face 1) on plies 0 and 1. This covers White's first turn and Black's first turn,
+including forced passes. Compare all three derived faces directly on later turns. Chess960 starting positions use a
+separate server draw at game creation. The recorded Scharnagl number and initial DFEN identify that position.
 
 `ply` is the monotonic roll counter the server folds in; reproduce the rolls in the order they occurred. If every roll matches and the commit checks out, the dice were provably fixed before either seed was known.
 

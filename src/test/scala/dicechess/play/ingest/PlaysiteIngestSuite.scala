@@ -50,6 +50,7 @@ class PlaysiteIngestSuite extends munit.FunSuite:
     assertEquals(c.get[String]("id").toOption, Some("e9bd8292-185c-559c-81ec-8790d32797bc"))
     assertEquals(c.get[String]("source").toOption, Some("playsite"))
     assertEquals(c.get[String]("mode").toOption, Some("classic"))
+    assert(!c.downField("game_rules").succeeded)
     assertEquals(c.get[Int]("result").toOption, Some(1))
     assertEquals(c.get[String]("termination").toOption, Some("king_captured"))
     assertEquals(c.get[String]("started_at").toOption, Some("2026-06-21T00:00:00Z"))
@@ -66,6 +67,22 @@ class PlaysiteIngestSuite extends munit.FunSuite:
     assertEquals(turns.downN(1).get[List[String]]("moves").toOption, Some(Nil)) // the pass
     assertEquals(turns.downN(1).get[String]("active_color").toOption, Some("b"))
     assertEquals(turns.downN(1).get[Long]("thinking_time_ms").toOption, Some(0L))
+
+  test("configured games send their actual Chess960 start and resolved analytics rules"):
+    val rules = GameRules.create("opening-pawn-960", 0).fold(fail(_), identity)
+    val game  = snapshot(ended(GameResult.Win(Side.White), Termination.Resign)).copy(gameRules = Some(rules))
+    val json  = PlaysiteIngest.payload(gameId, game).getOrElse(fail("configured game must produce a payload"))
+    val c     = json.hcursor
+    assertEquals(c.get[String]("mode"), Right("classic"))
+    assertEquals(c.get[String]("initial_fen"), Right(rules.initialDfen))
+    val meta = c.downField("game_rules")
+    assertEquals(meta.get[String]("preset_id"), Right(rules.presetId))
+    assertEquals(meta.get[String]("profile"), Right(rules.profile))
+    assertEquals(meta.get[String]("layout"), Right(rules.layout))
+    assertEquals(meta.get[String]("roll_policy"), Right(rules.rollPolicy))
+    assertEquals(meta.get[Int]("revision"), Right(rules.revision))
+    assertEquals(meta.get[String]("initial_dfen"), Right(rules.initialDfen))
+    assertEquals(meta.get[Int]("scharnagl_number"), Right(0))
 
   test("results and terminations map to the analytics enums"):
     def terminationOf(result: GameResult, termination: Termination): (Option[Int], Option[String]) =

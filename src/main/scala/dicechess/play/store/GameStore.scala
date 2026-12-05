@@ -3,6 +3,7 @@ package dicechess.play.store
 import cats.effect.IO
 import cats.syntax.all.*
 import dicechess.play.core.*
+import dicechess.play.game.EngineOps
 import dicechess.play.ingest.PlaysiteIngest
 import dicechess.play.rating.{RatingSnapshot, RatingSnapshotSummary}
 import scala.annotation.unused
@@ -95,14 +96,31 @@ final case class GameSnapshot(
     lab: Option[LaboratoryStorage.State] = None,
     // The join gate of a game by link created with `awaitJoins` (#334). Absent for every other game, and omitted from
     // the stored JSON then, so their snapshots keep their exact shape.
-    invitation: Option[InvitationGate] = None
+    invitation: Option[InvitationGate] = None,
+    gameRules: Option[GameRules] = None
 ):
   /** Absence is resolved only by this known legacy storage shape, never by a new laboratory creation request. */
   def effectiveVariant: LaboratoryProtocol.VariantIdentity = variant.getOrElse(LaboratoryProtocol.Classic)
 
-  /** Ordinary projections may never reinterpret experimental dice or turn history as classic data. */
+  /** Ordinary projections exclude the isolated laboratory protocol and its turn history. */
   def isClassic: Boolean = effectiveVariant == LaboratoryProtocol.Classic && lab.isEmpty &&
     turns.forall(_.labChoice.isEmpty)
+
+  def initialDfen: String = gameRules.fold(EngineOps.InitialDfen)(_.initialDfen)
+
+  private[store] def validateGameRules: Either[String, Unit] =
+    gameRules.traverse_ { rules =>
+      for
+        _ <- Either.cond(
+          isClassic && origin.contains(GameOrigin.Direct) && !rated.contains(true) && !ladder.contains(true) &&
+            !players.values.exists(_.isInstanceOf[Principal.Bot]),
+          (),
+          "game rules require a casual friend game"
+        )
+        _ <- Either.cond(version != 0 || dfen == rules.initialDfen, (), "game rules and starting position disagree")
+        _ <- rules.engineConfig
+      yield ()
+    }
 
   def ended: Boolean = status match
     case GameStatus.Ended(_) => true
@@ -147,17 +165,21 @@ object GameSnapshot:
           _ <-
             if c.value.asObject.exists(_.contains("lab")) then c.get[LaboratoryStorage.State]("lab").void
             else Right(())
+          _ <-
+            if c.value.asObject.exists(_.contains("gameRules")) then c.get[GameRules]("gameRules").void
+            else Right(())
         yield snapshot
       ),
       Encoder.instance(s =>
         snapshotCodec(s).mapObject { obj =>
-          val withVariant = if s.variant.isEmpty then obj.remove("variant") else obj
-          val withLab     = if s.lab.isEmpty then withVariant.remove("lab") else withVariant
-          if s.invitation.isEmpty then withLab.remove("invitation") else withLab
+          val withVariant    = if s.variant.isEmpty then obj.remove("variant") else obj
+          val withLab        = if s.lab.isEmpty then withVariant.remove("lab") else withVariant
+          val withInvitation = if s.invitation.isEmpty then withLab.remove("invitation") else withLab
+          if s.gameRules.isEmpty then withInvitation.remove("gameRules") else withInvitation
         }
       )
     )
-  )(LaboratoryStorage.validateSnapshot)
+  )(snapshot => LaboratoryStorage.validateSnapshot(snapshot).flatTap(_.validateGameRules))
 
 /** The join gate of a game by link (#334), stored with the game so that a restart resumes the wait with its original
   * deadline, which never moves. `phase` is `AwaitingJoins` until both seats have connected, then `Active`; a game that

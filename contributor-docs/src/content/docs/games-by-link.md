@@ -65,6 +65,19 @@ The `201 Created` response says whether the gate was granted. A waiting game car
 A response without `startup` means the game has started at once. A server that predates this
 contract ignores the unknown request field, so the response is the only reliable signal.
 
+## Optional game rules
+
+The friend form can send a `variantId` when creating a waiting, casual game by link.
+Omitting it creates the standard game. The form offers `dice-chess-960` for Chess960,
+`opening-pawn` for a guaranteed pawn die on each player's first turn, and `opening-pawn-960`
+for both. The server also accepts an explicit `dice-chess` for the standard game.
+
+For an explicit selection the response includes `gameRules` with `presetId`, `profile`,
+`layout`, `rollPolicy`, `revision`, and `initialDfen`. Chess960 also includes `scharnaglNumber`.
+Check that the server acknowledges the requested preset before sharing the link.
+The same metadata appears in live snapshots and finished game history. A Chess960 rematch
+keeps the recorded start and swaps seats. A new game by link draws a new start.
+
 ## The startup object
 
 `GET /games/{id}` and the `state` of a WebSocket `Snapshot` carry an optional `startup` object on

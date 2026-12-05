@@ -7,6 +7,7 @@ import dicechess.play.core.*
 import dicechess.play.dice.DiceSource
 import dicechess.play.game.{Durability, GameRoom, PersistenceTelemetry}
 import dicechess.play.store.{GameStore, PgGameStore, RematchSuccessor, RematchStartupPhase}
+import java.security.SecureRandom
 import java.time.Instant
 
 import scala.concurrent.duration.*
@@ -164,18 +165,32 @@ final class GameRegistry private (
       origin: GameOrigin = GameOrigin.Legacy,
       joinWindow: Option[FiniteDuration] = None
   ): IO[Either[String, (GameId, GameRoom)]] =
+    createAdmitted(white, black, timeControl, requestedRated, ladder, origin, joinWindow, None)
+
+  private def createAdmitted(
+      white: Principal,
+      black: Principal,
+      timeControl: TimeControl,
+      requestedRated: Boolean,
+      ladder: Boolean,
+      origin: GameOrigin,
+      joinWindow: Option[FiniteDuration],
+      gameRules: Option[GameRules]
+  ): IO[Either[String, (GameId, GameRoom)]] =
     attachedGuard.get() match
       // `admit` with the same compensation `AdmissionGuard.admitAndCreate` uses, so a waiting game by link (#334) is
       // admitted exactly like every other game.
       case Some(guard) =>
         guard
           .admit[GameRoom](List(white, black), origin.admissionPurpose, (gameId, _) => abortAndDeregister(gameId)): _ =>
-            createRoomInternal(white, black, timeControl, origin, requestedRated, ladder, joinWindow)
+            createRoomInternal(white, black, timeControl, origin, requestedRated, ladder, joinWindow, gameRules)
           .map(_.left.map(_.message))
       case None =>
-        createRoomInternal(white, black, timeControl, origin, requestedRated, ladder, joinWindow)
+        createRoomInternal(white, black, timeControl, origin, requestedRated, ladder, joinWindow, gameRules)
 
   /** Shared friend-creation entry point. Classic rooms reject laboratory opt-ins rather than silently downgrading them.
+    *
+    * `variantId` selects a public rules preset for a casual human game by link.
     *
     * `awaitJoins` asks for the waiting phase of a game by link (#334): no roll and no clock until both seats have
     * connected, a deadline [[GameRegistry.Invitations.joinWindow]] after creation, and `Abort` while it waits. The
@@ -188,24 +203,35 @@ final class GameRegistry private (
       timeControl: TimeControl,
       variant: Option[LaboratoryProtocol.VariantIdentity],
       protocolVersion: Option[Int],
-      @scala.annotation.unused requestedRated: Boolean,
-      awaitJoins: Boolean
+      requestedRated: Boolean,
+      awaitJoins: Boolean,
+      variantId: Option[String]
   ): IO[Either[String, (GameId, GameRoom)]] =
     if variant.isDefined || protocolVersion.isDefined then
       IO.pure(Left("laboratory games are unavailable on this registry"))
-    else if !awaitJoins then create(white, black, timeControl, requestedRated = false)
+    else if variantId.isDefined && requestedRated then IO.pure(Left("friend game variants cannot be rated"))
+    else if variantId.isDefined && List(white, black).exists(_.isInstanceOf[Principal.Bot]) then
+      IO.pure(Left("friend game variants are human-only"))
     else
-      invitationLock.lock.surround:
-        openInvitations(List(white, black).distinct).flatMap: open =>
-          if open >= invitations.maxOpen then IO.pure(Left(PlayRegistry.TooManyOpenInvitations))
-          else
-            create(
+      IO.delay(variantId.traverse(id => GameRules.create(id, SecureRandom().nextInt(960))))
+        .flatMap:
+          case Left(error)      => IO.pure(Left(error))
+          case Right(gameRules) =>
+            def createGame = createAdmitted(
               white,
               black,
               timeControl,
               requestedRated = false,
-              joinWindow = Some(invitations.joinWindow)
+              ladder = false,
+              origin = if gameRules.isDefined then GameOrigin.Direct else GameOrigin.Legacy,
+              joinWindow = Option.when(awaitJoins)(invitations.joinWindow),
+              gameRules = gameRules
             )
+            if !awaitJoins then createGame
+            else
+              invitationLock.lock.surround:
+                openInvitations(List(white, black).distinct).flatMap: open =>
+                  if open >= invitations.maxOpen then IO.pure(Left(PlayRegistry.TooManyOpenInvitations)) else createGame
 
   /** The most games by link that any of `principals` currently has waiting for a friend. */
   private def openInvitations(principals: List[Principal]): IO[Int] =
@@ -220,7 +246,8 @@ final class GameRegistry private (
       origin: GameOrigin,
       requestedRated: Boolean,
       ladder: Boolean,
-      joinWindow: Option[FiniteDuration] = None
+      joinWindow: Option[FiniteDuration] = None,
+      gameRules: Option[GameRules] = None
   ): IO[Either[String, (GameId, GameRoom)]] =
     (GameId.random, diceSource()).flatMapN { (id, dice) =>
       createRoom(
@@ -228,7 +255,7 @@ final class GameRegistry private (
         Map(Seat.White -> white, Seat.Black -> black),
         dice,
         configOf(classify(white, black, requestedRated, timeControl, origin, ladder), timeControl, ladder, origin)
-          .copy(joinWindow = joinWindow)
+          .copy(joinWindow = joinWindow, gameRules = gameRules)
       )
     }
 

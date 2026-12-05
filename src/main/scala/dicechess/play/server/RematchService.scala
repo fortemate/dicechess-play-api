@@ -5,7 +5,7 @@ import cats.effect.std.{Console, Mutex}
 import cats.syntax.all.*
 import dicechess.play.core.*
 import dicechess.play.dice.DiceSource
-import dicechess.play.game.{EngineOps, GameRoom}
+import dicechess.play.game.GameRoom
 import dicechess.play.store.*
 
 import java.security.SecureRandom
@@ -46,14 +46,14 @@ final class RematchService private (
           .as(Left("settings_unavailable"))
       case Some(s) =>
         val commit = for
-          swap   <- swapColours
+          swap   <- if s.source.conditions.requiresColourSwap then IO.pure(true) else swapColours
           random <- dice()
           next   <- GameId.random
-          players = if swap then s.source.players.map((seat, p) => seat.opponent.get -> p) else s.source.players
+          players = if swap then s.source.swappedPlayers else s.source.players
           tokens <- GameRoom.mintTokens(players.keys)
           snapshot = GameSnapshot(
             0,
-            EngineOps.InitialDfen,
+            s.source.conditions.initialDfen,
             players,
             tokens,
             random.reveal,
@@ -68,7 +68,8 @@ final class RematchService private (
             Vector.empty,
             rated = Some(s.source.conditions.rated),
             ladder = Some(false),
-            origin = Some(GameOrigin.Direct)
+            origin = Some(GameOrigin.Direct),
+            gameRules = s.source.conditions.gameRules
           )
           result <- records.commitSuccessor(id, s.version, next, snapshot)
           game   <- result match

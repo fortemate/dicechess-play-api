@@ -14,7 +14,7 @@ import scala.concurrent.duration.*
   */
 class GameRoomClockSuite extends munit.CatsEffectSuite:
 
-  private def greedy = BotRegistry.getAlgorithm("greedy").get
+  private def greedy = BotRegistry.builtIns.getAlgorithm("greedy").get
   private def dice   = DiceSource.commitReveal("server-seed-fixture".getBytes("UTF-8"))
   // Clock tests need an actual idle turn: random client seeds can otherwise give Black forced passes.
   private def pawnDice: DiceSource =

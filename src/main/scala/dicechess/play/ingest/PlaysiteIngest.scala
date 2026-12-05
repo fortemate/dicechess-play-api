@@ -22,9 +22,6 @@ object PlaysiteIngest:
   /** RFC 4122 URL namespace — the same namespace the play SPA and beturanga use for deterministic game ids. */
   private val UrlNamespace = UUID.fromString("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
 
-  // All games currently start from the standard position (GameRegistry never passes a custom DFEN).
-  private val StartFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
-
   /** The analytics id for a play-api game — deterministic, so redelivery is idempotent (first-writer-wins). */
   def ingestId(id: GameId): UUID = uuidV5(UrlNamespace, s"playsite/game/${id.value}")
 
@@ -38,27 +35,41 @@ object PlaysiteIngest:
       case GameStatus.Ended(GameOver(_, Termination.Aborted)) => None
       case GameStatus.Ended(GameOver(result, termination))    =>
         Some(
-          Json.obj(
-            "id"                   -> ingestId(id).toString.asJson,
-            "source"               -> "playsite".asJson,
-            "mode"                 -> "classic".asJson,
-            "result"               -> resultOf(result).asJson,
-            "termination"          -> terminationOf(termination).asJson,
-            "started_at"           -> snapshot.createdAtEpochMs.map(isoUtc).asJson,
-            "time_initial_sec"     -> timeInitialSec(snapshot.timeControl).asJson,
-            "time_increment_sec"   -> timeIncrementSec(snapshot.timeControl).asJson,
-            "initial_stake_amount" -> Json.Null,
-            "final_stake_amount"   -> Json.Null,
-            "white_money_delta"    -> Json.Null,
-            "black_money_delta"    -> Json.Null,
-            "stake_currency"       -> Json.Null,
-            "white_player"         -> snapshot.players.get(Seat.White).map(player).asJson,
-            "black_player"         -> snapshot.players.get(Seat.Black).map(player).asJson,
-            "initial_fen"          -> StartFen.asJson,
-            "turns"                -> snapshot.turns.map(turn).asJson,
-            "events"               -> Json.arr()
-          )
+          Json
+            .obj(
+              "id"                   -> ingestId(id).toString.asJson,
+              "source"               -> "playsite".asJson,
+              "mode"                 -> "classic".asJson,
+              "result"               -> resultOf(result).asJson,
+              "termination"          -> terminationOf(termination).asJson,
+              "started_at"           -> snapshot.createdAtEpochMs.map(isoUtc).asJson,
+              "time_initial_sec"     -> timeInitialSec(snapshot.timeControl).asJson,
+              "time_increment_sec"   -> timeIncrementSec(snapshot.timeControl).asJson,
+              "initial_stake_amount" -> Json.Null,
+              "final_stake_amount"   -> Json.Null,
+              "white_money_delta"    -> Json.Null,
+              "black_money_delta"    -> Json.Null,
+              "stake_currency"       -> Json.Null,
+              "white_player"         -> snapshot.players.get(Seat.White).map(player).asJson,
+              "black_player"         -> snapshot.players.get(Seat.Black).map(player).asJson,
+              "initial_fen"          -> snapshot.initialDfen.asJson,
+              "turns"                -> snapshot.turns.map(turn).asJson,
+              "events"               -> Json.arr()
+            )
+            .mapObject(obj => snapshot.gameRules.fold(obj)(rules => obj.add("game_rules", gameRules(rules))))
         )
+
+  private def gameRules(rules: GameRules): Json =
+    Json
+      .obj(
+        "preset_id"    -> rules.presetId.asJson,
+        "profile"      -> rules.profile.asJson,
+        "layout"       -> rules.layout.asJson,
+        "roll_policy"  -> rules.rollPolicy.asJson,
+        "revision"     -> rules.revision.asJson,
+        "initial_dfen" -> rules.initialDfen.asJson
+      )
+      .mapObject(obj => rules.scharnaglNumber.fold(obj)(n => obj.add("scharnagl_number", n.asJson)))
 
   /** White-POV result: 1 white won, -1 black won, 0 draw — the analytics convention. `private[play]`: reused verbatim
     * by `PgGameStore`'s `game_results` projection (#98), so the two never drift apart.

@@ -36,7 +36,7 @@ class PlayRoutesSuite extends munit.CatsEffectSuite:
   private val BlackId = "22222222-2222-2222-2222-222222222222"
 
   private def greedy: SearchAlgorithm =
-    BotRegistry.getAlgorithm("greedy").getOrElse(sys.error("greedy bot not registered"))
+    BotRegistry.builtIns.getAlgorithm("greedy").getOrElse(sys.error("greedy bot not registered"))
 
   /** An Ember server on an ephemeral port; yields the bound port. A short reconnect grace keeps the disconnect test
     * fast — a dropped player forfeits shortly after the socket closes rather than after the production grace.

@@ -81,6 +81,7 @@ class HistoryRoutesSuite extends CatsEffectSuite with TestContainerForAll:
           assertEquals(c.downField("timeControl").downField("Fischer").get[Int]("initialSeconds").toOption, Some(300))
           assertEquals(c.get[Int]("result").toOption, Some(1))
           assertEquals(c.get[String]("termination").toOption, Some("resign"))
+          assert(!c.downField("gameRules").succeeded)
           assertEquals(
             c.downField("turns").downN(0).get[List[String]]("moves").toOption,
             Some(List("e2e4"))
@@ -99,6 +100,29 @@ class HistoryRoutesSuite extends CatsEffectSuite with TestContainerForAll:
               `Cache-Control`(CacheDirective.public, CacheDirective.`max-age`(5.minutes))
             )
           )
+      }
+    }
+
+  test("a configured game's replay exposes its unchanged starting position and rules"):
+    withContainers { pg =>
+      store(pg).use { db =>
+        val rules = GameRules.create("opening-pawn-960", 0).fold(fail(_), identity)
+        val game  = snapshotFixture(Principal.Guest("hr-variant-white"), Principal.Guest("hr-variant-black"), ended())
+          .copy(
+            dfen = rules.initialDfen,
+            rated = Some(false),
+            origin = Some(GameOrigin.Direct),
+            gameRules = Some(rules)
+          )
+        for
+          id      <- GameId.random
+          _       <- db.save(id, game)
+          resp    <- get(app(db), id.value)
+          history <- resp.as[GameHistory]
+        yield
+          assertEquals(resp.status, Status.Ok)
+          assertEquals(history.initialDfen, rules.initialDfen)
+          assertEquals(history.gameRules, Some(rules))
       }
     }
 

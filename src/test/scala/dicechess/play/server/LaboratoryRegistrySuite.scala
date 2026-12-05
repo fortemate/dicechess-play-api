@@ -86,10 +86,13 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
       timeControl: TimeControl = control,
       variant: Option[VariantIdentity] = Some(TwoPairs),
       protocol: Option[Int] = Some(ProtocolVersion),
-      rated: Boolean = false
+      rated: Boolean = false,
+      variantId: Option[String] = None
   ): IO[Either[String, (GameId, GameRoom)]] =
     memoryStore.flatMap(store =>
-      registry(store).flatMap(_.createFriend(white, black, timeControl, variant, protocol, rated))
+      registry(store).flatMap(
+        _.createFriend(white, black, timeControl, variant, protocol, rated, variantId = variantId)
+      )
     )
 
   test("laboratory creation rejects missing or unsupported mode, rated, bots, and invalid clocks"):
@@ -99,6 +102,7 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
       request(variant = Some(Classic)),
       request(protocol = None),
       request(protocol = Some(2)),
+      request(variantId = Some("opening-pawn")),
       request(rated = true),
       request(white = bot),
       request(timeControl = TimeControl.Fischer(0, 1)),

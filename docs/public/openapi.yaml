@@ -2206,6 +2206,18 @@ components:
           type: string
           description: Resolved dicechess-rules dependency version used by the server to validate turns.
       required: [status, version, rulesVersion]
+    GameRules:
+      type: object
+      description: Resolved rules and opening position for an explicit friend-game preset.
+      properties:
+        presetId: { type: string, enum: [dice-chess, dice-chess-960, opening-pawn, opening-pawn-960] }
+        profile: { type: string, enum: [dicechesscom] }
+        layout: { type: string, enum: [classical, chess960] }
+        rollPolicy: { type: string, enum: [standard, opening-pawn] }
+        revision: { type: integer, minimum: 1 }
+        initialDfen: { type: string }
+        scharnaglNumber: { type: integer, minimum: 0, maximum: 959, description: Present for Chess960. }
+      required: [presetId, profile, layout, rollPolicy, revision, initialDfen]
     PublicGameState:
       type: object
       description: The single-game snapshot — identical to the game stream's Snapshot.state.
@@ -2217,6 +2229,7 @@ components:
             Current server's resolved dicechess-rules dependency version, including for restored games.
             Older servers may omit it. If absent, null, or different from the client's bundled rules
             version, fetch GET /games/{id}/moves instead of computing legal turns locally.
+        gameRules: { $ref: '#/components/schemas/GameRules' }
         dfen: { type: string, description: DFEN — the 7th field is the pending dice pool as piece letters. }
         activeSeat: { $ref: '#/components/schemas/Seat' }
         dicePending: { type: boolean }
@@ -2264,6 +2277,7 @@ components:
         termination: { type: string, description: 'One of: king_captured, timeout, resign, draw_agreement, aborted.' }
         finishedAt: { type: string, format: date-time }
         initialDfen: { type: string }
+        gameRules: { $ref: '#/components/schemas/GameRules' }
         turns:
           type: array
           items: { $ref: '#/components/schemas/HistoryTurn' }

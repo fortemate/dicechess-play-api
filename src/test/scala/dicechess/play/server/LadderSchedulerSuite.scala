@@ -95,7 +95,7 @@ class LadderSchedulerSuite extends munit.CatsEffectSuite:
       }
 
   test("the concurrency cap blocks a new game while one is in flight, and frees up once it ends"):
-    val greedy = BotRegistry.getAlgorithm("greedy").get
+    val greedy = BotRegistry.builtIns.getAlgorithm("greedy").get
     harness(LadderScheduler.Config(interval = 1.hour, maxConcurrentGames = 1, timeControl = TimeControl.Unlimited))
       .flatMap { case (botStore, registry, _, scheduler) =>
         for

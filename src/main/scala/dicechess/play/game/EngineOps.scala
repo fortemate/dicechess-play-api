@@ -1,7 +1,7 @@
 package dicechess.play.game
 
 import dicechess.engine.domain.*
-import dicechess.engine.search.TurnGenerator
+import dicechess.engine.search.{Chess960TurnGenerator, ConfiguredTurns, TurnGenerator}
 import dicechess.play.core.{Seat, Side}
 
 /** Thin, centralized wrapper over the dice-chess engine's JVM API. Everything that touches engine internals (FEN/DFEN,
@@ -15,6 +15,55 @@ object EngineOps:
   def parse(dfen: String): Either[String, GameState] = FenParser.parse(dfen)
 
   def serialize(state: GameState): String = FenParser.serialize(state)
+
+  /** The room uses the ordinary board for clocks and dice. Preserve Chess960 rook origins alongside it. */
+  def roomPosition(dfen: String, rules: RulesConfig): Either[String, (GameState, Option[String])] =
+    if !rules.isChess960 then parse(dfen).map(_ -> None)
+    else
+      Chess960Dfen
+        .parse(dfen)
+        .flatMap: snapshot =>
+          val fields = snapshot.serialize.split(" ")
+          val rights = fields(2)
+          fields(2) = "-"
+          parse(fields.mkString(" ")).map(_ -> Some(rights))
+
+  def roomDfen(state: GameState, chess960Rights: Option[String]): String =
+    val dfen = serialize(state)
+    chess960Rights.fold(dfen): rights =>
+      val fields = dfen.split(" ")
+      fields(2) = rights
+      fields.mkString(" ")
+
+  def chess960Paths(state: GameState, rights: String): Either[String, List[List[String]]] =
+    Chess960Dfen.parse(roomDfen(state, Some(rights))).map(Chess960TurnGenerator.legalPaths)
+
+  final case class CompletedTurn(state: GameState, chess960Rights: Option[String], winner: Option[Side]):
+    def dfen: String = roomDfen(state, chess960Rights)
+
+  def applyChess960Path(
+      state: GameState,
+      rights: String,
+      path: List[String],
+      rules: RulesConfig
+  ): Either[String, CompletedTurn] =
+    for
+      dfen <- ConfiguredTurns.applyTurn(roomDfen(state, Some(rights)), path, rules)
+      next <- roomPosition(dfen, rules)
+    yield CompletedTurn(next._1, next._2, kingCaptureWinner(next._1))
+
+  def kingCaptureWinner(board: GameState): Option[Side] =
+    val white = !(board.kings & board.whitePieces).isEmpty
+    val black = !(board.kings & board.blackPieces).isEmpty
+    Option.when(white != black)(if white then Side.White else Side.Black)
+
+  /** First-turn variants use the first two faces of the same committed draw as the classic game. */
+  def playableRoll(draw: List[Int], firstTurnForSeat: Boolean, rules: RulesConfig): Either[String, List[Int]] =
+    rules
+      .prepareRoll(draw.take(rules.requiredRandomDice(firstTurnForSeat)), firstTurnForSeat)
+      .flatMap:
+        case pool: PreparedRoll.Pool => Right(pool.dice)
+        case _: PreparedRoll.Offers  => Left("This game requires a dice selection")
 
   /** Inject the server-rolled dice into the position (the authoritative RNG seam). */
   def withDice(state: GameState, dice: List[Int]): GameState = state.withDicePool(dice)

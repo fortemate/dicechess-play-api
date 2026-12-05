@@ -18,7 +18,8 @@ trait PlayRegistry:
       protocolVersion: Option[Int],
       requestedRated: Boolean,
       // The waiting phase of a game by link (#334). Laboratory games always wait and ignore it.
-      awaitJoins: Boolean = false
+      awaitJoins: Boolean = false,
+      variantId: Option[String] = None
   ): IO[Either[String, (GameId, GameRoom)]]
 
 object PlayRegistry:

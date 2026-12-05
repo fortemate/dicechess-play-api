@@ -262,7 +262,8 @@ final case class PublicGameState(
     lab: Option[LaboratoryProtocol.PublicState] = None,
     // The join gate of a game that waits for both seats (#334): a game by link created with `awaitJoins`, or a rematch
     // successor. Omitted from the encoding when absent, so ordinary games keep their exact wire shape.
-    startup: Option[PublicStartup] = None
+    startup: Option[PublicStartup] = None,
+    gameRules: Option[GameRules] = None
 )
 
 /** The full legal-move tree for a game's pending roll, served by `GET /games/{id}/moves`. Match `version` and `dfen` to

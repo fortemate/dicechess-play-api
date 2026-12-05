@@ -4,6 +4,7 @@ import dicechess.play.core.*
 import dicechess.play.core.LaboratoryProtocol.Phase
 import dicechess.play.game.EngineOps
 import dicechess.play.wire.LaboratoryCodecs
+import io.circe.syntax.*
 
 /** The archive payload builder: field round-trip, the same do-not-archive rules as `PlaysiteIngest`, and the
   * fairness-block fallback for a seat that never submitted a client seed.
@@ -56,6 +57,7 @@ class GameArchiveSuite extends munit.FunSuite:
     assertEquals(c.downField("players").get[String]("white").toOption, Some("guest:w-uuid"))
     assertEquals(c.downField("players").get[String]("black").toOption, Some("bot:team:house:greedy"))
     assertEquals(c.get[String]("initial_dfen").toOption, Some(EngineOps.InitialDfen))
+    assert(!c.downField("game_rules").succeeded)
     assertEquals(c.downField("time_control").downField("Fischer").get[Int]("initialSeconds").toOption, Some(300))
     val turns = c.downField("turns")
     assertEquals(turns.downN(0).get[List[Int]]("dice").toOption, Some(List(1, 1, 4)))
@@ -100,6 +102,26 @@ class GameArchiveSuite extends munit.FunSuite:
     assertEquals(record.serverSeed, "ab12cd34")
     assertEquals(record.clientSeedWhite, "white-seed")
     assertEquals(record.clientSeedBlack, "black-seed")
+
+  test("configured snapshots and archives retain their resolved Chess960 start"):
+    val rules   = GameRules.create("opening-pawn-960", 0).fold(fail(_), identity)
+    val classic = snapshot(ended(GameResult.Draw, Termination.Draw), rated = Some(false))
+    val fixture = classic.copy(
+      players = classic.players.updated(Seat.Black, Principal.Guest("another-guest")),
+      origin = Some(GameOrigin.Direct),
+      gameRules = Some(rules)
+    )
+    assert(!classic.asJson.hcursor.downField("gameRules").succeeded)
+    assertEquals(classic.asJson.as[GameSnapshot], Right(classic))
+    assertEquals(fixture.asJson.as[GameSnapshot], Right(fixture))
+    assert(LaboratoryCodecs.encodeValidated(fixture.copy(rated = Some(true))).isLeft)
+    assert(fixture.asJson.mapObject(_.add("rated", true.asJson)).as[GameSnapshot].isLeft)
+
+    val payload = GameArchive.payload(fixture).getOrElse(fail("configured game must produce an archive"))
+    val record  = GameArchive.decode(payload).fold(err => fail(err.getMessage), identity)
+    assertNotEquals(record.initialDfen, EngineOps.InitialDfen)
+    assertEquals(record.initialDfen, rules.initialDfen)
+    assertEquals(record.gameRules, Some(rules))
 
   test("a malformed snapshot missing a seat produces no archive row (mirrors PgGameStore.finishedGameOf)"):
     val malformed = snapshot(ended(GameResult.Win(Side.White), Termination.KingCaptured))

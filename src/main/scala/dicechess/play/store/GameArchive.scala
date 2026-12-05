@@ -3,7 +3,6 @@ package dicechess.play.store
 import cats.syntax.all.*
 import dicechess.play.core.*
 import dicechess.play.dice.DiceSource
-import dicechess.play.game.EngineOps
 import dicechess.play.ingest.PlaysiteIngest
 import dicechess.play.wire.Codecs.given
 import io.circe.syntax.*
@@ -64,10 +63,9 @@ object GameArchive:
             "origin"            -> origin.wireName.asJson,
             "sporting_eligible" -> eligible.asJson,
             "players"           -> Json.obj("white" -> white.externalId.asJson, "black" -> black.externalId.asJson),
-            "initial_dfen"      -> EngineOps.InitialDfen.asJson, // every game starts here (GameRegistry never passes a
-            // custom DFEN) — same invariant PlaysiteIngest's own start-position constant relies on.
-            "turns"    -> snapshot.turns.map(t => Json.fromJsonObject(TurnRecord.json(t))).asJson,
-            "fairness" -> Json.obj(
+            "initial_dfen"      -> snapshot.initialDfen.asJson,
+            "turns"             -> snapshot.turns.map(t => Json.fromJsonObject(TurnRecord.json(t))).asJson,
+            "fairness"          -> Json.obj(
               "commit"       -> commitOf(snapshot.serverSeed).asJson,
               "server_seed"  -> snapshot.serverSeed.asJson,
               "client_seeds" -> Json.obj(
@@ -76,7 +74,8 @@ object GameArchive:
               )
             )
           )
-          Entry(json, origin, eligible)
+          val withRules = snapshot.gameRules.fold(json)(rules => json.mapObject(_.add("game_rules", rules.asJson)))
+          Entry(withRules, origin, eligible)
         }
 
   /** Whether a game ended the way this termination describes has a sporting outcome (ADR-005 §8). Every ending a player
@@ -122,7 +121,8 @@ object GameArchive:
       clientSeedWhite: String,
       clientSeedBlack: String,
       origin: GameOrigin = GameOrigin.Legacy,
-      sportingEligible: Boolean = true
+      sportingEligible: Boolean = true,
+      gameRules: Option[GameRules] = None
   )
 
   def decode(payload: Json): Decoder.Result[Record] =
@@ -153,11 +153,20 @@ object GameArchive:
       whiteId     <- players.get[String]("white")
       blackId     <- players.get[String]("black")
       initialDfen <- c.get[String]("initial_dfen")
-      turns       <- c.get[List[TurnRecord]]("turns")
-      commit      <- fairness.get[Option[String]]("commit")
-      serverSeed  <- fairness.get[String]("server_seed")
-      seedWhite   <- clientSeeds.get[String]("white")
-      seedBlack   <- clientSeeds.get[String]("black")
+      gameRules   <- c.get[Option[GameRules]]("game_rules")
+      _           <- Either.cond(
+        gameRules.forall(_.initialDfen == initialDfen),
+        (),
+        io.circe.DecodingFailure("game rules and archive starting position disagree", c.history)
+      )
+      _ <- gameRules.traverse_(rules =>
+        rules.engineConfig.leftMap(message => io.circe.DecodingFailure(message, c.history)).void
+      )
+      turns      <- c.get[List[TurnRecord]]("turns")
+      commit     <- fairness.get[Option[String]]("commit")
+      serverSeed <- fairness.get[String]("server_seed")
+      seedWhite  <- clientSeeds.get[String]("white")
+      seedBlack  <- clientSeeds.get[String]("black")
     yield Record(
       rated,
       timeControl,
@@ -172,5 +181,6 @@ object GameArchive:
       seedWhite,
       seedBlack,
       origin = origin.getOrElse(GameOrigin.Legacy),
-      sportingEligible = eligible.getOrElse(true)
+      sportingEligible = eligible.getOrElse(true),
+      gameRules = gameRules
     )

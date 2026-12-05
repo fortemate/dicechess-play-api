@@ -12,7 +12,7 @@ import scala.concurrent.duration.*
 
 class GameRoomSuite extends munit.CatsEffectSuite:
 
-  private def greedy = BotRegistry.getAlgorithm("greedy").get
+  private def greedy = BotRegistry.builtIns.getAlgorithm("greedy").get
 
   /** SHA-256 of a hex-encoded seed, hex-encoded — to check a reveal against its commitment. */
   private def sha256Hex(hexSeed: String): String =
@@ -714,6 +714,135 @@ class GameRoomSuite extends munit.CatsEffectSuite:
     def commit: String                                     = "fixed-commit"
     def reveal: String                                     = "fixed-reveal"
     def roll(ply: Long, sW: String, sB: String): List[Int] = List(1, 2, 3)
+
+  for preset <- List("dice-chess", "dice-chess-960", "opening-pawn", "opening-pawn-960") do
+    test(s"the $preset room preserves first rolls and rules through restoration"):
+      val rules = GameRules.create(preset, 518).fold(fail(_), identity)
+      val dice  = new DiceSource:
+        def commit: String                                     = "fixture-commit"
+        def reveal: String                                     = "fixture-reveal"
+        def roll(ply: Long, sW: String, sB: String): List[Int] =
+          if ply == 0 then List(2, 1, 1) else if ply == 1 then List(3, 1, 1) else List(4, 1, 1)
+
+      def pendingSnapshot(stored: Ref[IO, Option[GameSnapshot]], ply: Long): IO[GameSnapshot] =
+        stored.get.flatMap:
+          case Some(snapshot) if snapshot.ply == ply && snapshot.pending => IO.pure(snapshot)
+          case _ => IO.sleep(10.millis) *> IO.defer(pendingSnapshot(stored, ply))
+
+      val task = for
+        stored <- Ref.of[IO, Option[GameSnapshot]](None)
+        persist = GameRoom.RoomPersistence(s => stored.set(Some(s)))
+        room <- GameRoom
+          .create(
+            seats,
+            dice,
+            GameRoom.GameConfig(origin = GameOrigin.Direct, gameRules = Some(rules)),
+            persistence = persist
+          )
+          .flatMap(result => IO.fromEither(result.leftMap(RuntimeException(_))))
+        first    <- firstMovableRoll(room)
+        white    <- pendingSnapshot(stored, 1)
+        _        <- room.stopForRestart
+        restored <- GameRoom
+          .restore(white, dice, persistence = persist)
+          .flatMap(result => IO.fromEither(result.leftMap(RuntimeException(_))))
+        before     <- restored.snapshot
+        whiteMove  <- restored.submitTurn(Seat.White, leafPath(first.legalMoves))
+        black      <- pendingSnapshot(stored, 2)
+        blackMoves <- restored.legalMoves
+        blackMove  <- restored.submitTurn(Seat.Black, leafPath(blackMoves.legalMoves))
+        nextWhite  <- pendingSnapshot(stored, 3)
+        _          <- restored.stopForRestart
+      yield
+        val openingPawn = rules.rollPolicy == "opening-pawn"
+        assertEquals(white.lastRoll, if openingPawn then List(1, 2, 1) else List(2, 1, 1))
+        assertEquals(black.lastRoll, if openingPawn then List(1, 3, 1) else List(3, 1, 1))
+        assertEquals(nextWhite.lastRoll, List(4, 1, 1))
+        assertEquals(before.gameRules, Some(rules))
+        assertEquals(before.dfen, white.dfen)
+        assert(whiteMove.isInstanceOf[GameRoom.TurnVerdict.Applied], whiteMove.toString)
+        assert(blackMove.isInstanceOf[GameRoom.TurnVerdict.Applied], blackMove.toString)
+        assertEquals(nextWhite.turns.map(_.dice), Vector(white.lastRoll, black.lastRoll))
+      task.timeout(10.seconds)
+
+  test("a restored Chess960 turn preserves the castle that swaps the king and rook"):
+    val rules = GameRules.create("dice-chess-960", 0).fold(fail(_), identity)
+    val start = GameSnapshot(
+      version = 5L,
+      dfen = "6k1/8/8/8/8/8/P7/5KR1 w K - 0 1 KRP",
+      players = seats,
+      seatTokens = Map.empty,
+      serverSeed = movableDice.reveal,
+      clientSeeds = Map.empty,
+      started = true,
+      ply = 1L,
+      pending = true,
+      status = GameStatus.Active,
+      timeControl = TimeControl.Unlimited,
+      remainingMs = Map.empty,
+      lastRoll = List(6, 4, 1),
+      turns = Vector.empty,
+      origin = Some(GameOrigin.Direct),
+      gameRules = Some(rules)
+    )
+    val path = List("f1g1", "a2a4")
+    val task = for
+      stored <- Ref.of[IO, Option[GameSnapshot]](None)
+      room   <- GameRoom
+        .restore(start, movableDice, persistence = GameRoom.RoomPersistence(s => stored.set(Some(s))))
+        .flatMap(result => IO.fromEither(result.leftMap(RuntimeException(_))))
+      moves   <- room.legalMoves
+      verdict <- room.submitTurn(Seat.White, path)
+      result  <- stored.get
+      _       <- room.stopForRestart
+    yield
+      assert(moves.legalMoves.children.get("f1g1").exists(_.children.contains("a2a4")))
+      assert(verdict.isInstanceOf[GameRoom.TurnVerdict.Applied], verdict.toString)
+      val turn = result.flatMap(_.turns.find(_.turnNumber == 1L)).getOrElse(fail("Chess960 turn was not saved"))
+      assertEquals(turn.moves, path)
+      assertEquals(turn.fenAfter, "6k1/8/8/8/P7/8/8/5RK1 b - a3 0 1")
+    task.timeout(10.seconds)
+
+  test("a configured room resumes the pass of a roll that was saved before it could advance"):
+    val rules    = GameRules.create("dice-chess-960", 0).fold(fail(_), identity)
+    val roll     = List(2, 2, 2)
+    val snapshot = GameSnapshot(
+      version = 5L,
+      dfen = "6k1/8/8/8/8/8/P7/5KR1 w K - 0 1 NNN",
+      players = seats,
+      seatTokens = Map.empty,
+      serverSeed = movableDice.reveal,
+      clientSeeds = Map.empty,
+      started = true,
+      ply = 1L,
+      pending = true,
+      status = GameStatus.Active,
+      timeControl = TimeControl.Unlimited,
+      remainingMs = Map.empty,
+      lastRoll = roll,
+      turns = Vector.empty,
+      origin = Some(GameOrigin.Direct),
+      gameRules = Some(rules)
+    )
+    val dice = new DiceSource:
+      def commit: String                                     = movableDice.commit
+      def reveal: String                                     = movableDice.reveal
+      def roll(ply: Long, sW: String, sB: String): List[Int] = List(6, 6, 6)
+
+    val task = for
+      pass <- Deferred[IO, TurnRecord]
+      persistence = GameRoom.RoomPersistence(s => s.turns.headOption.traverse_(t => pass.complete(t).void))
+      room <- GameRoom
+        .restore(snapshot, dice, persistence = persistence)
+        .flatMap(result => IO.fromEither(result.leftMap(RuntimeException(_))))
+      turn <- pass.get
+      _    <- room.stopForRestart
+    yield
+      assertEquals(turn.turnNumber, 1L)
+      assertEquals(turn.dice, roll)
+      assertEquals(turn.moves, Nil)
+      assertEquals(turn.fenAfter, "6k1/8/8/8/8/8/P7/5KR1 b K - 0 1")
+    task.timeout(10.seconds)
 
   test(
     "draw offer: piggybacked on a completed turn enters pre-roll gate, emits DrawOffered and sets drawOffer in PublicGameState"

@@ -81,10 +81,12 @@ final class LaboratoryRegistry private (
       variant: Option[VariantIdentity],
       protocolVersion: Option[Int],
       requestedRated: Boolean,
-      @scala.annotation.unused awaitJoins: Boolean
+      @scala.annotation.unused awaitJoins: Boolean,
+      variantId: Option[String]
   ): IO[Either[String, (GameId, GameRoom)]] =
     val modeError =
       if !admissionOpen then Some("laboratory room admission is closed")
+      else if variantId.isDefined then Some("friend game variants are unavailable on this registry")
       else if variant != Some(TwoPairs) || protocolVersion != Some(ProtocolVersion) then
         Some("unsupported laboratory variant or protocol")
       else if requestedRated then Some("laboratory games cannot be rated")

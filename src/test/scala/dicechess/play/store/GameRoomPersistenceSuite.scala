@@ -14,7 +14,7 @@ import scala.concurrent.duration.*
   */
 class GameRoomPersistenceSuite extends munit.CatsEffectSuite:
 
-  private def greedy = BotRegistry.getAlgorithm("greedy").get
+  private def greedy = BotRegistry.builtIns.getAlgorithm("greedy").get
   private def dice   = DiceSource.commitReveal("server-seed-fixture".getBytes("UTF-8"))
   private def seats  =
     Map[Seat, Principal](Seat.White -> Principal.Guest("white"), Seat.Black -> Principal.Guest("black"))

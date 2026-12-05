@@ -694,7 +694,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       (_, room) = made.toOption.get
       _ <- room.submit(Seat.White, GameCommand.SubmitSeed(seed))
       _ <- room.submit(Seat.Black, GameCommand.SubmitSeed(seed))
-      driver = BotConnection(opponent, Seat.Black, BotRegistry.getAlgorithm("greedy").get)
+      driver = BotConnection(opponent, Seat.Black, BotRegistry.builtIns.getAlgorithm("greedy").get)
       over <- service(registry, store, dead).use: webhooks =>
         driver
           .run(room)
@@ -815,7 +815,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       _ <- room.submit(Seat.Black, GameCommand.SubmitSeed(seed))
       // Black is driven, White is not (#176's gotcha): the opening roll misses a pawn/knight ~30% of the time, and
       // with an idle Black and no clock (Unlimited) that would deadlock the room before White ever sees a turn.
-      driver = BotConnection(opponent, Seat.Black, BotRegistry.getAlgorithm("greedy").get)
+      driver = BotConnection(opponent, Seat.Black, BotRegistry.builtIns.getAlgorithm("greedy").get)
       recorded <- Webhooks
         .create(
           registry,
@@ -884,7 +884,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
           room = made.toOption.get._2
           _ <- room.submit(Seat.White, GameCommand.SubmitSeed(seed))
           _ <- room.submit(Seat.Black, GameCommand.SubmitSeed(seed))
-          driver = BotConnection(opponent, Seat.Black, BotRegistry.getAlgorithm("greedy").get)
+          driver = BotConnection(opponent, Seat.Black, BotRegistry.builtIns.getAlgorithm("greedy").get)
           recorded <- awaitDelivery(driver, room, webhooks, calls, _.exists(_._3 == DeliveryOutcome.Applied))
         yield recorded
       }
@@ -967,7 +967,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       room = made.toOption.get._2
       _ <- room.submit(Seat.White, GameCommand.SubmitSeed(seed))
       _ <- room.submit(Seat.Black, GameCommand.SubmitSeed(seed))
-      driver = BotConnection(opponent, Seat.Black, BotRegistry.getAlgorithm("greedy").get)
+      driver = BotConnection(opponent, Seat.Black, BotRegistry.builtIns.getAlgorithm("greedy").get)
     yield (registry, store, room, driver, calls, statsStore)
 
   /** Cleanup shared by the retry tests: resign and WAIT for the terminal state, so no room outlives its test (the same
@@ -1408,7 +1408,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       (_, room) = made.toOption.get
       _ <- room.submit(Seat.White, GameCommand.SubmitSeed(seed))
       _ <- room.submit(Seat.Black, GameCommand.SubmitSeed(seed))
-      driver    = BotConnection(human, Seat.Black, BotRegistry.getAlgorithm("greedy").get)
+      driver    = BotConnection(human, Seat.Black, BotRegistry.builtIns.getAlgorithm("greedy").get)
       resources = service(registry, store, Client.fromHttpApp(drawOfferingBot(registry)))
       event <- resources.use { webhooks =>
         driver.run(room).background.use { _ =>
@@ -1616,7 +1616,7 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       (_, room) = made.toOption.get
       _ <- room.submit(Seat.White, GameCommand.SubmitSeed(seed))
       _ <- room.submit(Seat.Black, GameCommand.SubmitSeed(seed))
-      driver = BotConnection(opponent, Seat.Black, BotRegistry.getAlgorithm("greedy").get)
+      driver = BotConnection(opponent, Seat.Black, BotRegistry.builtIns.getAlgorithm("greedy").get)
       (_, err) <- captureStderr {
         Webhooks
           .create(

@@ -1101,6 +1101,61 @@ class GameRoomSuite extends munit.CatsEffectSuite:
           }
       }
 
+  test("a configured room restores the reserved second roll after a durable draw decline"):
+    val rules = GameRules.create("opening-pawn", 518).fold(fail(_), identity)
+    val dice  = new DiceSource:
+      def commit: String                                     = movableDice.commit
+      def reveal: String                                     = movableDice.reveal
+      def roll(ply: Long, sW: String, sB: String): List[Int] = ply match
+        case 0L => List(2, 1, 1)
+        case 1L => List(3, 1, 1)
+        case _  => List(4, 1, 1)
+
+    val task = for
+      declined <- Deferred[IO, GameSnapshot]
+      saved    <- Ref.of[IO, Option[TurnRecord]](None)
+      persistence = GameRoom.RoomPersistence { snapshot =>
+        declined
+          .complete(snapshot)
+          .void
+          .whenA(
+            snapshot.ply == 2L && snapshot.pending && snapshot.pendingDrawOffer.isEmpty && snapshot.lastRoll.isEmpty
+          )
+      }
+      interruption <- GameRoom
+        .create(
+          seats,
+          dice,
+          GameRoom.GameConfig(origin = GameOrigin.Direct, gameRules = Some(rules)),
+          persistence = persistence
+        )
+        .flatMap(result => IO.fromEither(result.leftMap(RuntimeException(_))))
+        .bracket { room =>
+          for
+            first <- firstMovableRoll(room)
+            _     <- room.submitTurn(Seat.White, leafPath(first.legalMoves), offerDraw = true)
+            _     <- room.respondDraw(Seat.Black, accept = false)
+            crash <- declined.get
+            moves <- room.legalMoves
+          yield (crash, leafPath(moves.legalMoves))
+        }(_.stopForRestart)
+      (snapshot, path)        = interruption
+      _                       = assert(path.nonEmpty, "the uninterrupted room must have a legal second turn")
+      persistenceAfterRestart = GameRoom.RoomPersistence(s =>
+        s.turns.find(_.turnNumber == 2L).traverse_(t => saved.set(Some(t)))
+      )
+      verdict <- GameRoom
+        .restore(snapshot, dice, persistence = persistenceAfterRestart)
+        .flatMap(result => IO.fromEither(result.leftMap(RuntimeException(_))))
+        .bracket(_.submitTurn(Seat.Black, path))(_.stopForRestart)
+      played <- saved.get
+    yield
+      assert(verdict.isInstanceOf[GameRoom.TurnVerdict.Applied], verdict.toString)
+      val turn = played.getOrElse(fail("the restored room did not save its second turn"))
+      assertEquals(turn.dice, List(1, 3, 1))
+      assertEquals(turn.moves, path)
+    task.timeout(10.seconds)
+
   test("draw offer standing flag: rider and flag both set deliver exactly one offer"):
     GameRoom
       .create(seats, movableDice, tuning = GameRoom.RoomTuning(seedGrace = 10.seconds))

@@ -1183,14 +1183,18 @@ final class GameRoom private (
     else if s.ply >= MaxPlies then endGame(s, GameOver(GameResult.Draw, Termination.Draw))
     else beginTurnOrPreRoll(s)
 
-  /** A crash can land between a committed roll and its pass, or between a played move and the next roll. */
+  /** Resume a saved turn after a crash between a move and the next roll, a draw decline and the reveal, or a roll and
+    * its forced pass.
+    */
   private def resumeConfiguredTurn(s: Session): IO[Session] =
     if s.ended || s.awaitingJoins || !s.started || s.ply == 0 then IO.pure(s)
     else if !s.pending then
       EngineOps.kingCaptureWinner(s.state) match
         case Some(winner) => endGame(s, GameOver(GameResult.Win(winner), Termination.KingCaptured))
         case None         => advanceOrEnd(s)
-    else if s.dicePending && s.lastRoll.nonEmpty && !s.turnCache.nonEmpty then
+    else if !s.dicePending then IO.pure(s)
+    else if s.lastRoll.isEmpty then revealDiceAndBegin(s)
+    else if !s.turnCache.nonEmpty then
       handleForcedPass(s.copy(turnStartedAt = None), EngineOps.activeSeat(s.state), s.lastRoll)
     else IO.pure(s)
 

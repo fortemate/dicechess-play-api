@@ -296,12 +296,14 @@ object PlayRoutes:
                   .createFriend(
                     white,
                     black,
-                    body.timeControl.getOrElse(TimeControl.Default),
-                    body.variant,
-                    body.labProtocolVersion,
-                    body.rated.getOrElse(false),
-                    body.awaitJoins.getOrElse(false),
-                    body.variantId
+                    PlayRegistry.FriendGameOptions(
+                      timeControl = body.timeControl.getOrElse(TimeControl.Default),
+                      labVariant = body.variant,
+                      labProtocolVersion = body.labProtocolVersion,
+                      requestedRated = body.rated.getOrElse(false),
+                      awaitJoins = body.awaitJoins.getOrElse(false),
+                      variantId = body.variantId
+                    )
                   )
                   .flatMap:
                     case Left(PlayRegistry.TooManyOpenInvitations) =>

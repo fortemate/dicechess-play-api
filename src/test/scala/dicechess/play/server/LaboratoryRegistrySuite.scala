@@ -6,6 +6,7 @@ import dicechess.play.core.*
 import dicechess.play.core.LaboratoryProtocol.*
 import dicechess.play.dice.DiceSource
 import dicechess.play.game.GameRoom
+import dicechess.play.server.PlayRegistry.FriendGameOptions
 import dicechess.play.store.*
 
 import java.time.Instant
@@ -19,6 +20,7 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
   private val fixedTime = Instant.parse("2026-11-12T00:00:00Z")
   private val seeds     = AtomicInteger(0)
   private val control   = TimeControl.Fischer(600, 10)
+  private val options   = FriendGameOptions(control, Some(TwoPairs), Some(ProtocolVersion))
 
   final private case class Data(
       snapshots: Map[GameId, GameSnapshot],
@@ -91,7 +93,7 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
   ): IO[Either[String, (GameId, GameRoom)]] =
     memoryStore.flatMap(store =>
       registry(store).flatMap(
-        _.createFriend(white, black, timeControl, variant, protocol, rated, variantId = variantId)
+        _.createFriend(white, black, FriendGameOptions(timeControl, variant, protocol, rated, variantId = variantId))
       )
     )
 
@@ -114,7 +116,7 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
     for
       store <- memoryStore
       reg   <- registry(store)
-      made  <- reg.createFriend(alice, bob, control, Some(TwoPairs), Some(ProtocolVersion), requestedRated = false)
+      made  <- reg.createFriend(alice, bob, options)
       pair  <- IO.fromEither(made.leftMap(message => new RuntimeException(message)))
       (id, room) = pair
       saved  <- store.load(id)
@@ -131,7 +133,7 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
     for
       store <- memoryStore
       reg   <- registry(store)
-      made  <- reg.createFriend(alice, bob, control, Some(TwoPairs), Some(ProtocolVersion), requestedRated = false)
+      made  <- reg.createFriend(alice, bob, options)
       pair  <- IO.fromEither(made.leftMap(message => new RuntimeException(message)))
       (id, room) = pair
       same    <- reg.get(GameId(id.value.toUpperCase(java.util.Locale.ROOT)))
@@ -145,7 +147,7 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
     for
       store <- memoryStore
       reg   <- registry(store)
-      made  <- reg.createFriend(alice, alice, control, Some(TwoPairs), Some(ProtocolVersion), requestedRated = false)
+      made  <- reg.createFriend(alice, alice, options)
       pair  <- IO.fromEither(made.leftMap(message => new RuntimeException(message)))
       (id, room) = pair
       before      <- store.load(id).map(_.get)
@@ -169,7 +171,7 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
     for
       store <- memoryStore
       reg   <- registry(store)
-      made  <- reg.createFriend(alice, bob, control, Some(TwoPairs), Some(ProtocolVersion), requestedRated = false)
+      made  <- reg.createFriend(alice, bob, options)
       pair  <- IO.fromEither(made.leftMap(message => new RuntimeException(message)))
       (id, original) = pair
       _        <- original.abort
@@ -192,7 +194,7 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
     for
       store <- memoryStore
       reg   <- registry(store)
-      made  <- reg.createFriend(alice, bob, control, Some(TwoPairs), Some(ProtocolVersion), requestedRated = false)
+      made  <- reg.createFriend(alice, bob, options)
       pair  <- IO.fromEither(made.leftMap(message => new RuntimeException(message)))
       (sourceId, _) = pair
       initial   <- store.load(sourceId).map(_.get)
@@ -225,15 +227,8 @@ class LaboratoryRegistrySuite extends munit.CatsEffectSuite:
     for
       store         <- memoryStore
       firstRegistry <- registry(store)
-      made          <- firstRegistry.createFriend(
-        alice,
-        bob,
-        control,
-        Some(TwoPairs),
-        Some(ProtocolVersion),
-        requestedRated = false
-      )
-      pair <- IO.fromEither(made.leftMap(message => new RuntimeException(message)))
+      made          <- firstRegistry.createFriend(alice, bob, options)
+      pair          <- IO.fromEither(made.leftMap(message => new RuntimeException(message)))
       (id, _) = pair
       _              <- firstRegistry.shutdown
       secondRegistry <- registry(store)

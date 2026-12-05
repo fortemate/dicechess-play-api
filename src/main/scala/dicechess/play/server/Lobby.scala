@@ -126,10 +126,7 @@ final class Lobby private (
             registry.createRoomInternal(
               white,
               black,
-              tc,
-              origin = GameOrigin.Lobby,
-              requestedRated = rated,
-              ladder = false
+              GameRegistry.RoomOptions(tc, GameOrigin.Lobby, requestedRated = rated)
             )
           ).flatMap {
             case Left(error) =>

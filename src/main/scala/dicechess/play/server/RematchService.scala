@@ -45,38 +45,7 @@ final class RematchService private (
           .advance(id, s.version, RematchChange.Close(RematchCloseReason.TechnicalFailure))
           .as(Left("settings_unavailable"))
       case Some(s) =>
-        val commit = for
-          swap   <- if s.source.conditions.requiresColourSwap then IO.pure(true) else swapColours
-          random <- dice()
-          next   <- GameId.random
-          players = if swap then s.source.swappedPlayers else s.source.players
-          tokens <- GameRoom.mintTokens(players.keys)
-          snapshot = GameSnapshot(
-            0,
-            s.source.conditions.initialDfen,
-            players,
-            tokens,
-            random.reveal,
-            Map.empty,
-            false,
-            0,
-            false,
-            GameStatus.Active,
-            s.source.conditions.timeControl,
-            GameRoom.initialRemaining(s.source.conditions.timeControl, players.keys).view.mapValues(_.toMillis).toMap,
-            Nil,
-            Vector.empty,
-            rated = Some(s.source.conditions.rated),
-            ladder = Some(false),
-            origin = Some(GameOrigin.Direct),
-            gameRules = s.source.conditions.gameRules
-          )
-          result <- records.commitSuccessor(id, s.version, next, snapshot)
-          game   <- result match
-            case RematchCommit.Committed(g) => IO.pure(Right(g))
-            case RematchCommit.Existing(g)  => IO.pure(Right(g))
-            case RematchCommit.Rejected     => IO.pure(Left("invalid_transition"))
-        yield game
+        val commit   = createSuccessor(id, s)
         val admitted = registry.attachedAdmissionGuard match
           case None        => commit
           case Some(guard) =>
@@ -100,6 +69,42 @@ final class RematchService private (
           }
         }
     }
+
+  private def createSuccessor(id: GameId, session: RematchSession): IO[Either[String, RematchSuccessor]] =
+    val source     = session.source
+    val conditions = source.conditions
+    for
+      swap   <- if conditions.requiresColourSwap then IO.pure(true) else swapColours
+      random <- dice()
+      next   <- GameId.random
+      players = if swap then source.swappedPlayers else source.players
+      tokens <- GameRoom.mintTokens(players.keys)
+      snapshot = GameSnapshot(
+        0,
+        conditions.initialDfen,
+        players,
+        tokens,
+        random.reveal,
+        Map.empty,
+        false,
+        0,
+        false,
+        GameStatus.Active,
+        conditions.timeControl,
+        GameRoom.initialRemaining(conditions.timeControl, players.keys).view.mapValues(_.toMillis).toMap,
+        Nil,
+        Vector.empty,
+        rated = Some(conditions.rated),
+        ladder = Some(false),
+        origin = Some(GameOrigin.Direct),
+        gameRules = conditions.gameRules
+      )
+      result <- records.commitSuccessor(id, session.version, next, snapshot)
+      game   <- result match
+        case RematchCommit.Committed(g) => IO.pure(Right(g))
+        case RematchCommit.Existing(g)  => IO.pure(Right(g))
+        case RematchCommit.Rejected     => IO.pure(Left("invalid_transition"))
+    yield game
 
   private def singleFlight(game: RematchSuccessor): IO[IO[RematchSuccessor]] =
     Deferred[IO, Either[Throwable, RematchSuccessor]].flatMap { fresh =>

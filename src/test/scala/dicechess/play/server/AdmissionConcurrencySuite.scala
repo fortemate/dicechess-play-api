@@ -311,10 +311,7 @@ class AdmissionConcurrencySuite extends munit.CatsEffectSuite:
               .createRoomInternal(
                 featuredBot,
                 Principal.Bot("filler", "gen-1"),
-                TimeControl.Unlimited,
-                GameOrigin.Direct,
-                requestedRated = false,
-                ladder = false
+                GameRegistry.RoomOptions(TimeControl.Unlimited, GameOrigin.Direct)
               )
               .flatMap {
                 case Right((id, room)) =>
@@ -334,10 +331,7 @@ class AdmissionConcurrencySuite extends munit.CatsEffectSuite:
               .createRoomInternal(
                 featuredBot,
                 Principal.Bot("filler", "gen-2"),
-                TimeControl.Unlimited,
-                GameOrigin.Direct,
-                requestedRated = false,
-                ladder = false
+                GameRegistry.RoomOptions(TimeControl.Unlimited, GameOrigin.Direct)
               )
               .flatMap {
                 case Right((id, room)) =>

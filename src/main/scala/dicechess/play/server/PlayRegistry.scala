@@ -13,16 +13,20 @@ trait PlayRegistry:
   def createFriend(
       white: Principal,
       black: Principal,
-      timeControl: TimeControl,
-      variant: Option[VariantIdentity],
-      protocolVersion: Option[Int],
-      requestedRated: Boolean,
-      // The waiting phase of a game by link (#334). Laboratory games always wait and ignore it.
-      awaitJoins: Boolean = false,
-      variantId: Option[String] = None
+      options: PlayRegistry.FriendGameOptions
   ): IO[Either[String, (GameId, GameRoom)]]
 
 object PlayRegistry:
+  final case class FriendGameOptions(
+      timeControl: TimeControl,
+      labVariant: Option[VariantIdentity] = None,
+      labProtocolVersion: Option[Int] = None,
+      requestedRated: Boolean = false,
+      // The waiting phase of a game by link (#334). Laboratory games always wait and ignore it.
+      awaitJoins: Boolean = false,
+      variantId: Option[String] = None
+  )
+
   /** The refusal of a game by link whose creator already has the most waiting games allowed (#334). `POST /games`
     * answers it with `429 Too Many Requests` rather than `400`.
     */

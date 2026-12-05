@@ -2034,13 +2034,7 @@ object GameRoom:
       // A game by link resumes its own gate from the snapshot (#334): still waiting means the gate is reinstalled with
       // the ORIGINAL deadline, which never moves — a deadline that passed while the server was down aborts the game on
       // the room's first step. An ended game can never be waiting, whatever an older write may say.
-      val invitation = snapshot.invitation
-        .filter(_ => initialJoin.isEmpty)
-        .map(gate =>
-          if snapshot.ended && gate.phase == RematchStartupPhase.AwaitingJoins then
-            gate.copy(phase = RematchStartupPhase.Aborted)
-          else gate
-        )
+      val invitation         = restoredInvitation(snapshot, initialJoin)
       val invitationDeadline = invitation.map(gate => Instant.ofEpochMilli(gate.joinDeadlineAtEpochMs))
       val gate               = initialJoin.orElse(
         invitation
@@ -2118,6 +2112,13 @@ object GameRoom:
                 .map(Right(_))
             }
           }
+
+  private def restoredInvitation(snapshot: GameSnapshot, initialJoin: Option[InitialJoinGate]): Option[InvitationGate] =
+    snapshot.invitation.filter(_ => initialJoin.isEmpty).map { gate =>
+      if snapshot.ended && gate.phase == RematchStartupPhase.AwaitingJoins then
+        gate.copy(phase = RematchStartupPhase.Aborted)
+      else gate
+    }
 
   private def engineConfig(config: Option[GameRules]): Either[String, RulesConfig] =
     config.fold(Right(RulesConfig.Standard): Either[String, RulesConfig])(_.engineConfig)

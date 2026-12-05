@@ -9,6 +9,7 @@ import dicechess.play.core.*
 import dicechess.play.core.LaboratoryProtocol.*
 import dicechess.play.ingest.PlaysiteIngest
 import dicechess.play.server.{CreateGame, LaboratoryConfig, LaboratoryRegistry, RuntimeMode}
+import dicechess.play.server.PlayRegistry.FriendGameOptions
 import dicechess.play.store.{GameArchive, PgLaboratoryStore}
 import io.circe.Json
 import io.circe.syntax.*
@@ -75,6 +76,7 @@ class LaboratoryRuntimeSuite extends munit.CatsEffectSuite with TestContainerFor
     withContainers { pg =>
       store(pg).use { db =>
         val closedConfig = config(pg, Some(false))
+        val options      = FriendGameOptions(TimeControl.Fischer(60, 5), Some(TwoPairs), Some(ProtocolVersion))
         assertEquals(RuntimeMode.fromEnv(Map("PLAY_RUNTIME_MODE" -> "laboratory")), Right(RuntimeMode.Laboratory))
 
         for
@@ -82,10 +84,7 @@ class LaboratoryRuntimeSuite extends munit.CatsEffectSuite with TestContainerFor
             closed.createFriend(
               Principal.Guest("11111111-1111-1111-1111-111111111111"),
               Principal.Guest("22222222-2222-2222-2222-222222222222"),
-              TimeControl.Fischer(60, 5),
-              Some(TwoPairs),
-              Some(ProtocolVersion),
-              requestedRated = false
+              options
             )
           }
           afterDenied <- db.loadActive
@@ -97,18 +96,12 @@ class LaboratoryRuntimeSuite extends munit.CatsEffectSuite with TestContainerFor
               bot <- registry.createFriend(
                 Principal.Guest("11111111-1111-1111-1111-111111111111"),
                 Principal.Bot("house", "laboratory-test"),
-                TimeControl.Fischer(60, 5),
-                Some(TwoPairs),
-                Some(ProtocolVersion),
-                requestedRated = false
+                options
               )
               rated <- registry.createFriend(
                 Principal.Guest("11111111-1111-1111-1111-111111111111"),
                 Principal.Guest("22222222-2222-2222-2222-222222222222"),
-                TimeControl.Fischer(60, 5),
-                Some(TwoPairs),
-                Some(ProtocolVersion),
-                requestedRated = true
+                options.copy(requestedRated = true)
               )
               afterDirectDenials <- db.loadActive
               _ = assert(bot.isLeft, "laboratory admission must reject bot participants even when called directly")

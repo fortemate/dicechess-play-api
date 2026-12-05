@@ -9,6 +9,7 @@ import dicechess.play.core.*
 import dicechess.play.game.{EngineOps, GameRoom}
 import dicechess.play.rating.{Glicko, Glicko2}
 import dicechess.play.server.GameRegistry
+import dicechess.play.server.PlayRegistry.FriendGameOptions
 import doobie.hikari.HikariTransactor
 import doobie.implicits.*
 import doobie.postgres.circe.jsonb.implicits.*
@@ -3340,11 +3341,7 @@ class PgGameStoreSuite extends CatsEffectSuite with TestContainerForAll:
           created   <- registry1.createFriend(
             creator,
             creator,
-            TimeControl.Fischer(600, 10),
-            None,
-            None,
-            requestedRated = false,
-            awaitJoins = true
+            FriendGameOptions(TimeControl.Fischer(600, 10), awaitJoins = true)
           )
           (id, room1) = created.toOption.getOrElse(fail("game creation failed"))
           before <- room1.snapshot

@@ -110,10 +110,7 @@ final class Challenges private (
             registry.createRoomInternal(
               challenge.challenger,
               challenge.target,
-              challenge.timeControl,
-              origin = GameOrigin.Direct,
-              requestedRated = challenge.rated,
-              ladder = false
+              GameRegistry.RoomOptions(challenge.timeControl, GameOrigin.Direct, requestedRated = challenge.rated)
             )
           ).flatMap {
             case Left(error) =>

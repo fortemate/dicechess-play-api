@@ -2,6 +2,7 @@ package dicechess.play.store
 
 import cats.effect.IO
 import dicechess.play.core.*
+import dicechess.play.game.EngineOps
 import io.circe.{Codec, KeyDecoder, KeyEncoder}
 import io.circe.generic.semiauto.deriveCodec
 
@@ -11,14 +12,20 @@ import java.time.Instant
 import java.util.UUID
 import scala.util.Try
 
-/** Private storage data, never a public response. Classic is the only supported mode in this release. */
-final case class RematchConditions(timeControl: TimeControl, rated: Boolean)
+/** Private creation settings inherited by every successor. */
+final case class RematchConditions(timeControl: TimeControl, rated: Boolean, gameRules: Option[GameRules] = None):
+  def initialDfen: String = gameRules.fold(EngineOps.InitialDfen)(_.initialDfen)
+
+  def requiresColourSwap: Boolean = gameRules.exists(_.scharnaglNumber.isDefined)
 
 final case class RematchSource(
     conditions: RematchConditions,
     players: Map[Seat, Principal],
     guestTokenHashes: Map[Seat, String]
 ):
+  def swappedPlayers: Map[Seat, Principal] =
+    players.flatMap((seat, player) => seat.opponent.map(_ -> player))
+
   /** Shared by command admission and successor creation; inherited settings are never silently normalized. */
   def admissible: Boolean =
     val control = conditions.timeControl match
@@ -28,6 +35,7 @@ final case class RematchSource(
       case TimeControl.PerMove(s)     => s > 0
     val humans = players.values.toList.flatMap(RematchSource.identity)
     control && players.keySet == Set(Seat.White, Seat.Black) && humans.size == 2 && humans.distinct.size == 2 &&
+    conditions.gameRules.forall(rules => !conditions.rated && rules.engineConfig.isRight) &&
     (!conditions.rated || (humans.forall(_._1 == "user") && RatingCategory.of(conditions.timeControl).isDefined))
 
   /** Capability fallback applies ONLY to final guest seats, never to an account-owned seat. */
@@ -43,8 +51,12 @@ object RematchSource:
   import dicechess.play.wire.Codecs.given
   private given KeyEncoder[Seat] = KeyEncoder.encodeKeyString.contramap(_.toString)
   private given KeyDecoder[Seat] = KeyDecoder.instance(s => Seat.values.find(_.toString == s))
-  given Codec[RematchConditions] = deriveCodec
-  given Codec[RematchSource]     = deriveCodec
+  private val conditionsCodec: Codec.AsObject[RematchConditions] = deriveCodec
+  given Codec.AsObject[RematchConditions]                        = Codec.AsObject.from(
+    conditionsCodec,
+    conditionsCodec.mapJsonObject(obj => if obj("gameRules").exists(_.isNull) then obj.remove("gameRules") else obj)
+  )
+  given Codec[RematchSource] = deriveCodec
 
   private[store] def hash(token: String): String =
     MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)).map(b => f"$b%02x").mkString
@@ -63,13 +75,14 @@ object RematchSource:
     val humans = snapshot.players.values.toList.flatMap(identity)
     val tokens = snapshot.seatTokens
     Option.when(
-      sporting && !snapshot.effectiveOrigin.isShowcase && snapshot.effectiveOrigin != GameOrigin.Ladder &&
+      sporting && snapshot.isClassic && !snapshot.effectiveOrigin.isShowcase &&
+        snapshot.effectiveOrigin != GameOrigin.Ladder &&
         !snapshot.ladder.contains(true) && snapshot.players.keySet == seats && humans.size == 2 &&
         humans.distinct.size == 2 && tokens.keySet == seats && tokens.values.forall(_.nonEmpty) &&
         tokens.values.toSet.size == 2 && (!snapshot.rated.contains(true) || humans.forall(_._1 == "user"))
     ):
       RematchSource(
-        RematchConditions(snapshot.timeControl, snapshot.rated.getOrElse(false)),
+        RematchConditions(snapshot.timeControl, snapshot.rated.getOrElse(false), snapshot.gameRules),
         snapshot.players,
         snapshot.players.collect { case (seat, _: Principal.Guest) => seat -> hash(tokens(seat)) }
       )

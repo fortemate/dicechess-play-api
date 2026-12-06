@@ -28,6 +28,7 @@ import dicechess.play.core.{
   WebhookCapability
 }
 import dicechess.play.ingest.PlaysiteIngest
+import dicechess.play.wire.LaboratoryCodecs
 import dicechess.play.rating.{
   AnchorSet,
   CapturedTrainingReference,
@@ -313,9 +314,8 @@ final class PgGameStore private (
     * projected out of the JSON so reconciliation and aggregation never have to decode it.
     */
   def save(id: GameId, snapshot: GameSnapshot): IO[Unit] =
-    if snapshot.effectiveVariant != dicechess.play.core.LaboratoryProtocol.Classic || snapshot.lab.nonEmpty ||
-      snapshot.turns.exists(_.labChoice.isDefined)
-    then IO.raiseError(LaboratoryStorageFailure("laboratory snapshot cannot enter the classic store"))
+    if containsLaboratoryData(snapshot) then
+      IO.raiseError(LaboratoryStorageFailure("laboratory snapshot cannot enter the classic store"))
     else
       Console[IO]
         .errorln(
@@ -329,17 +329,8 @@ final class PgGameStore private (
       snapshot: GameSnapshot,
       retainTechnicalAbort: Boolean = false
   ): ConnectionIO[Unit] =
-    val status = if snapshot.ended then "ended" else "active"
-    val origin = snapshot.effectiveOrigin.wireName
-    val upsert =
-      if snapshot.effectiveVariant != dicechess.play.core.LaboratoryProtocol.Classic || snapshot.lab.nonEmpty ||
-        snapshot.turns.exists(_.labChoice.isDefined)
-      then LaboratoryStorageFailure("laboratory snapshot cannot enter the classic store").raiseError[ConnectionIO, Int]
-      else sql"""INSERT INTO play.games (id, status, snapshot, origin)
-            VALUES (${id.value}::uuid, $status, ${snapshot.asJson}, $origin)
-            ON CONFLICT (id) DO UPDATE
-            SET status = EXCLUDED.status, snapshot = EXCLUDED.snapshot, origin = EXCLUDED.origin,
-                updated_at = now()""".update.run
+    val origin  = snapshot.effectiveOrigin.wireName
+    val upsert  = upsertSnapshot(id, snapshot, origin)
     val enqueue = PlaysiteIngest.payload(id, snapshot) match
       case None          => ().pure[ConnectionIO]
       case Some(payload) =>
@@ -387,6 +378,32 @@ final class PgGameStore private (
                 ON CONFLICT (game_id) DO NOTHING""".update.run.void
     }
     upsert *> enqueue *> recordResult *> archive *> PgRematchStore.captureSource(id, snapshot)
+
+  private def containsLaboratoryData(snapshot: GameSnapshot): Boolean =
+    snapshot.effectiveVariant != dicechess.play.core.LaboratoryProtocol.Classic || snapshot.lab.nonEmpty ||
+      snapshot.turns.exists(_.labChoice.isDefined)
+
+  private def upsertSnapshot(id: GameId, snapshot: GameSnapshot, origin: String): ConnectionIO[Int] =
+    if containsLaboratoryData(snapshot) then
+      LaboratoryStorageFailure("laboratory snapshot cannot enter the classic store").raiseError[ConnectionIO, Int]
+    else
+      val status = if snapshot.ended then "ended" else "active"
+      LaboratoryCodecs
+        .encodeValidated(snapshot)
+        .leftMap(error => new IllegalArgumentException(error.message))
+        .liftTo[ConnectionIO]
+        .flatMap { json =>
+          sql"""INSERT INTO play.games AS stored (id, status, snapshot, origin)
+                VALUES (${id.value}::uuid, $status, $json, $origin)
+                ON CONFLICT (id) DO UPDATE
+                SET status = EXCLUDED.status, snapshot = EXCLUDED.snapshot, origin = EXCLUDED.origin,
+                    updated_at = now()
+                WHERE stored.snapshot->'gameRules' IS NOT DISTINCT FROM EXCLUDED.snapshot->'gameRules'""".update.run
+            .flatMap { rows =>
+              if rows == 1 then rows.pure[ConnectionIO]
+              else new IllegalStateException("stored game rules cannot be changed").raiseError[ConnectionIO, Int]
+            }
+        }
 
   /** The bot reference a training row is queued with (#189), read in the transaction that writes the row: the anchor
     * target when the bot is an anchor of `anchorSet` in the game's category, otherwise the bot's stored rating in that

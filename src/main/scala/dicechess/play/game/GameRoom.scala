@@ -3,7 +3,7 @@ package dicechess.play.game
 import cats.effect.{Deferred, Fiber, IO, Outcome, Ref, Resource}
 import cats.effect.std.{Console, Queue}
 import cats.syntax.all.*
-import dicechess.engine.domain.{GameState, Move}
+import dicechess.engine.domain.{GameState, Move, RulesConfig}
 import dicechess.play.core.*
 import dicechess.play.core.LaboratoryProtocol as Lab
 import dicechess.play.dice.DiceSource
@@ -263,6 +263,8 @@ final class GameRoom private (
 
   /** Begin the game (roll the first turn). Call after subscribers have attached. */
   def start: IO[Unit] = inbox.offer(Msg.Begin)
+
+  private def resumeConfiguredGame: IO[Unit] = inbox.offer(Msg.ResumeConfiguredTurn)
 
   // The companion factories are the only callers; keep the startup effect private to this class and companion.
   private val runConsumer: IO[Unit] =
@@ -592,7 +594,7 @@ final class GameRoom private (
     stateRef.get.map: s =>
       GameMoves(
         s.version,
-        EngineOps.serialize(s.state),
+        s.dfen,
         s.dicePending,
         if s.dicePending then s.turnCache.tree else MoveTree.empty
       )
@@ -686,6 +688,8 @@ final class GameRoom private (
             expireInitialJoin *> (message match
               case Msg.Begin =>
                 onBegin *> continue
+              case Msg.ResumeConfiguredTurn =>
+                stateRef.get.flatMap(resumeConfiguredTurn).flatMap(stateRef.set) *> continue
               case Msg.Command(seat, command, receivedAt, reply) =>
                 // The reply is parked while the command runs so a writer failure mid-command (a required write that
                 // exhausted its retries, an engine invariant) can still settle it AFTER the technical abort commits —
@@ -993,7 +997,7 @@ final class GameRoom private (
   private def snapshotOf(s: Session, at: Option[FiniteDuration] = None): GameSnapshot =
     GameSnapshot(
       version = s.version,
-      dfen = EngineOps.serialize(s.state),
+      dfen = s.dfen,
       players = s.players,
       seatTokens = seatTokens,
       serverSeed = s.dice.reveal,
@@ -1029,7 +1033,8 @@ final class GameRoom private (
       invitation = Option
         .when(s.invitation)((s.rematchStartup, s.rematchJoinDeadline).tupled)
         .flatten
-        .map((gate, deadline) => InvitationGate(gate.phase, deadline.toEpochMilli))
+        .map((gate, deadline) => InvitationGate(gate.phase, deadline.toEpochMilli)),
+      gameRules = s.gameRules
     )
 
   /** Roll for the side to move; publish the roll; auto-pass while there is no legal move. The turn's legal paths are
@@ -1044,28 +1049,37 @@ final class GameRoom private (
     // already-advanced `ply` skipped an index and dealt the next one to two consecutive turns — after a declined
     // draw offer the offerer, having seen the responder's dice, knew their own next roll in advance (#331).
     val plyAfter = if s0.pending then s0.ply else s0.ply + 1
-    val dice     = s0.dice.roll(plyAfter - 1, s0.seedFor(Seat.White), s0.seedFor(Seat.Black))
-    val rolled   = EngineOps.withDice(s0.state, dice)
-    val seat     = EngineOps.activeSeat(rolled)
-    val cache    = turnCache(rolled)
-    val s1       = s0.copy(
-      state = rolled,
-      ply = plyAfter,
-      pending = true,
-      lastRoll = dice,
-      turnCache = cache,
-      pendingDrawOffer = None
-    )
-    // The new mover's clock has not started ticking yet (startClock runs below), so these are the banks at turn start —
-    // including the increment just credited to the side that completed the previous turn.
-    val emitRoll =
-      IO.monotonic.flatMap: now =>
-        val clocks = liveClocks(s1, now)
-        emit(s1, v => GameEvent.DiceRolled(v, seat, dice, EngineOps.serialize(rolled), clocks, None))
+    val draw     = s0.dice.roll(plyAfter - 1, s0.seedFor(Seat.White), s0.seedFor(Seat.Black))
+    // Both supported layouts begin with White. The first two turns consume the two opening entitlements,
+    // including forced passes. plyAfter accounts for turns already reserved by the pre-roll gate.
+    val roll = if s0.gameRules.isEmpty then Right(draw) else EngineOps.playableRoll(draw, plyAfter <= 2, s0.rules)
+    fromRules(roll).flatMap(dice => beginRolledTurn(s0, plyAfter, dice))
 
-    emitRoll.flatMap: s2 =>
-      if cache.turns.nonEmpty then adjustClockForTurn(s2, s0, seat)
-      else handleForcedPass(s2, seat, rolled, dice)
+  private def fromRules[A](value: Either[String, A]): IO[A] =
+    IO.fromEither(value.leftMap(IllegalStateException(_)))
+
+  private def beginRolledTurn(s0: Session, plyAfter: Long, dice: List[Int]): IO[Session] =
+    val rolled = EngineOps.withDice(s0.state, dice)
+    val seat   = EngineOps.activeSeat(rolled)
+    fromRules(configuredTurnCache(rolled, s0.chess960Rights)).flatMap: cache =>
+      val s1 = s0.copy(
+        state = rolled,
+        ply = plyAfter,
+        pending = true,
+        lastRoll = dice,
+        turnCache = cache,
+        pendingDrawOffer = None
+      )
+      // These are the banks at turn start, including the preceding mover's increment.
+      IO.monotonic
+        .flatMap { now =>
+          val clocks = liveClocks(s1, now)
+          emit(s1, v => GameEvent.DiceRolled(v, seat, dice, s1.dfen, clocks, None))
+        }
+        .flatMap { s2 =>
+          if cache.nonEmpty then adjustClockForTurn(s2, s0, seat)
+          else handleForcedPass(s2, seat, dice)
+        }
 
   private def adjustClockForTurn(s2: Session, s0: Session, seat: Seat): IO[Session] =
     if s2.turnStartedAt.isDefined then
@@ -1084,9 +1098,19 @@ final class GameRoom private (
         )
     else startClock(s2, presentationGraceFor(s0, seat))
 
-  private def handleForcedPass(s2: Session, seat: Seat, rolled: GameState, dice: List[Int]): IO[Session] =
-    val passed   = rolled.endTurn()
-    val passDfen = EngineOps.serialize(passed)
+  private def handleForcedPass(s2: Session, seat: Seat, dice: List[Int]): IO[Session] =
+    val turn = s2.chess960Rights match
+      case Some(rights) => EngineOps.applyChess960Path(s2.state, rights, Nil, s2.rules)
+      case None         => Right(EngineOps.CompletedTurn(s2.state.endTurn(), None, None))
+    fromRules(turn).flatMap(completeForcedPass(s2, seat, dice, _))
+
+  private def completeForcedPass(
+      s2: Session,
+      seat: Seat,
+      dice: List[Int],
+      passed: EngineOps.CompletedTurn
+  ): IO[Session] =
+    val passDfen = passed.dfen
 
     val canOffer   = s2.mayOffer(seat)
     val armedOffer = s2.armedDrawOffer.getOrElse(seat, false)
@@ -1116,7 +1140,8 @@ final class GameRoom private (
 
     settleDeliberation.flatMap: (nextRemaining, elapsedMs) =>
       val s3 = s2.copy(
-        state = passed,
+        state = passed.state,
+        chess960Rights = passed.chess960Rights,
         pending = false,
         remaining = nextRemaining,
         turnStartedAt = None,
@@ -1157,6 +1182,21 @@ final class GameRoom private (
     if s.state.halfMoveClock >= FiftyMoveHalfMoves then endGame(s, GameOver(GameResult.Draw, Termination.Draw))
     else if s.ply >= MaxPlies then endGame(s, GameOver(GameResult.Draw, Termination.Draw))
     else beginTurnOrPreRoll(s)
+
+  /** Resume a saved turn after a crash between a move and the next roll, a draw decline and the reveal, or a roll and
+    * its forced pass.
+    */
+  private def resumeConfiguredTurn(s: Session): IO[Session] =
+    if s.ended || s.awaitingJoins || !s.started || s.ply == 0 then IO.pure(s)
+    else if !s.pending then
+      EngineOps.kingCaptureWinner(s.state) match
+        case Some(winner) => endGame(s, GameOver(GameResult.Win(winner), Termination.KingCaptured))
+        case None         => advanceOrEnd(s)
+    else if !s.dicePending then IO.pure(s)
+    else if s.lastRoll.isEmpty then revealDiceAndBegin(s)
+    else if !s.turnCache.nonEmpty then
+      handleForcedPass(s.copy(turnStartedAt = None), EngineOps.activeSeat(s.state), s.lastRoll)
+    else IO.pure(s)
 
   private def endGame(s: Session, over: GameOver): IO[Session] =
     if s.lab.isDefined then IO.monotonic.flatMap(now => publishLaboratory(LaboratoryTurns.end(s, over, now)))
@@ -1337,25 +1377,35 @@ final class GameRoom private (
       emit(s, v => GameEvent.Rejected(v, seat, "dice not rolled yet — accept or decline draw offer first"))
         .flatTap(_ => answer(reply, TurnVerdict.Refused("dice not rolled yet — accept or decline draw offer first")))
     else
-      // Validate against the UCI index cached when the turn was rolled — a lookup, never a re-enumeration.
-      s.turnCache.turns.get(uci) match
+      // Reject illegal submissions against the index cached at roll time.
+      val turn = s.chess960Rights match
+        case Some(rights) =>
+          Option
+            .when(s.turnCache.chess960Paths.contains(uci))(EngineOps.applyChess960Path(s.state, rights, uci, s.rules))
+        case None =>
+          s.turnCache.turns
+            .get(uci)
+            .map: path =>
+              val (next, winner) = EngineOps.applyPath(s.state, path)
+              Right(EngineOps.CompletedTurn(next, None, winner))
+      turn match
         case None =>
           emit(s, v => GameEvent.Rejected(v, seat, "illegal turn"))
             .flatTap(_ => answer(reply, TurnVerdict.Refused("illegal turn")))
-        case Some(path) =>
-          applyTurnMove(s, seat, uci, path, offerDraw, receivedAt, reply)
+        case Some(result) =>
+          fromRules(result).flatMap(applyTurnMove(s, seat, uci, _, offerDraw, receivedAt, reply))
 
   private def applyTurnMove(
       s: Session,
       seat: Seat,
       uci: List[String],
-      path: List[Move],
+      turn: EngineOps.CompletedTurn,
       offerDraw: Boolean,
       receivedAt: FiniteDuration,
       reply: Option[Deferred[IO, TurnVerdict]]
   ): IO[Session] =
-    val (next, winner) = EngineOps.applyPath(s.state, path)
-    val nextDfen       = EngineOps.serialize(next)
+    val winner   = turn.winner
+    val nextDfen = turn.dfen
     // Stop the mover's clock at the receive time (not now, after validation) and apply the control's bonus
     // before the next turn rolls and resets the clock for the other side.
     val (sd, elapsedMs) = debit(s, seat, receivedAt)
@@ -1380,7 +1430,8 @@ final class GameRoom private (
 
     emit(
       sd.copy(
-        state = next,
+        state = turn.state,
+        chess960Rights = turn.chess960Rights,
         pending = false,
         turnCache = TurnCache.empty,
         armedDrawOffer = nextArmed,
@@ -1558,7 +1609,8 @@ object GameRoom:
       ratingPolicyVersion: Int = 0,
       // A game by link that waits for both seats before its first roll (#334): how long the wait may last from
       // creation. `None` for every other game, which starts at once.
-      joinWindow: Option[FiniteDuration] = None
+      joinWindow: Option[FiniteDuration] = None,
+      gameRules: Option[GameRules] = None
   )
   object GameConfig:
     val Default: GameConfig = GameConfig()
@@ -1588,8 +1640,13 @@ object GameRoom:
   /** The UCI index is eager. The wire tree is built at most once, on its first read by `legalMoves`. Scala's
     * thread-safe lazy val also covers readers outside the room's writer fiber. Session copies share this cache.
     */
-  final private[play] class TurnCache(val turns: Map[List[String], List[Move]], buildTree: => MoveTree):
+  final private[play] class TurnCache(
+      val turns: Map[List[String], List[Move]],
+      buildTree: => MoveTree,
+      val chess960Paths: Set[List[String]] = Set.empty
+  ):
     lazy val tree: MoveTree = buildTree
+    def nonEmpty: Boolean   = turns.nonEmpty || chess960Paths.nonEmpty
 
   private[play] object TurnCache:
     val empty: TurnCache = new TurnCache(Map.empty, MoveTree.empty)
@@ -1597,6 +1654,15 @@ object GameRoom:
   private[play] def turnCache(state: GameState): TurnCache =
     val turns = EngineOps.legalMovePaths(state).map(path => path.map(EngineOps.toUci) -> path).toMap
     new TurnCache(turns, MoveTree.fromPaths(turns.keys.toList))
+
+  private def configuredTurnCache(state: GameState, chess960Rights: Option[String]): Either[String, TurnCache] =
+    chess960Rights match
+      case None         => Right(turnCache(state))
+      case Some(rights) =>
+        EngineOps
+          .chess960Paths(state, rights)
+          .map: paths =>
+            new TurnCache(Map.empty, MoveTree.fromPaths(paths), paths.toSet)
 
   /** A live subscriber's mailbox plus a one-shot "you fell behind, disconnect" signal. */
   final private case class Subscriber(id: Long, queue: Queue[IO, GameEvent], dropped: Deferred[IO, Unit])
@@ -1639,6 +1705,7 @@ object GameRoom:
     )
     case Presence(seat: Seat, connected: Boolean, lease: PresenceLease, reply: Deferred[IO, Unit])
     case Begin
+    case ResumeConfiguredTurn
     case Abort
     case Command(
         seat: Seat,
@@ -1731,8 +1798,13 @@ object GameRoom:
       // connected, and may be cancelled with `Abort` while it waits.
       invitation: Boolean = false,
       lab: Option[LaboratoryStorage.State] = None,
-      labActivityAt: Option[FiniteDuration] = None
+      labActivityAt: Option[FiniteDuration] = None,
+      gameRules: Option[GameRules] = None,
+      rules: RulesConfig = RulesConfig.Standard,
+      chess960Rights: Option[String] = None
   ):
+    def dfen: String = EngineOps.roomDfen(state, chess960Rights)
+
     def ended: Boolean = status match
       case GameStatus.Ended(_) => true
       case GameStatus.Active   => false
@@ -1835,7 +1907,7 @@ object GameRoom:
       }
       PublicGameState(
         version,
-        EngineOps.serialize(state),
+        dfen,
         activeSt,
         dicePending,
         status,
@@ -1864,7 +1936,8 @@ object GameRoom:
         publicRematch,
         rulesVersion = Some(RulesVersion.value),
         lab = lab.map(_ => LaboratoryTurns.publicState(this)),
-        startup = publicStartup
+        startup = publicStartup,
+        gameRules = gameRules
       )
 
     /** The pair of client seeds actually folded into the dice, for the end-of-game reveal. */
@@ -1881,9 +1954,13 @@ object GameRoom:
       tuning: RoomTuning = RoomTuning.Default,
       persistence: RoomPersistence = RoomPersistence.Ephemeral
   ): IO[Either[String, GameRoom]] =
-    EngineOps.parse(config.initialDfen) match
-      case Left(error)   => IO.pure(Left(error))
-      case Right(state0) =>
+    val initial = for
+      rules    <- engineConfig(config.gameRules)
+      position <- EngineOps.roomPosition(config.gameRules.fold(config.initialDfen)(_.initialDfen), rules)
+    yield (rules, position._1, position._2)
+    initial match
+      case Left(error)                    => IO.pure(Left(error))
+      case Right((rules, state0, rights)) =>
         IO.uncancelable: poll =>
           for
             createdAt <- IO.realTime
@@ -1919,7 +1996,10 @@ object GameRoom:
               drawReofferTurns = tuning.drawReofferTurns,
               rematchStartup = gate.map(_.startup),
               rematchJoinDeadline = gate.map(_.deadline),
-              invitation = gate.isDefined
+              invitation = gate.isDefined,
+              gameRules = config.gameRules,
+              rules = rules,
+              chess960Rights = rights
             )
             seatTokens <- mintTokens(players.keys)
             room       <- build(
@@ -1958,13 +2038,7 @@ object GameRoom:
       // A game by link resumes its own gate from the snapshot (#334): still waiting means the gate is reinstalled with
       // the ORIGINAL deadline, which never moves — a deadline that passed while the server was down aborts the game on
       // the room's first step. An ended game can never be waiting, whatever an older write may say.
-      val invitation = snapshot.invitation
-        .filter(_ => initialJoin.isEmpty)
-        .map(gate =>
-          if snapshot.ended && gate.phase == RematchStartupPhase.AwaitingJoins then
-            gate.copy(phase = RematchStartupPhase.Aborted)
-          else gate
-        )
+      val invitation         = restoredInvitation(snapshot, initialJoin)
       val invitationDeadline = invitation.map(gate => Instant.ofEpochMilli(gate.joinDeadlineAtEpochMs))
       val gate               = initialJoin.orElse(
         invitation
@@ -1972,13 +2046,18 @@ object GameRoom:
           .flatMap(_ => invitationDeadline)
           .map(invitationGate(_, persistence, tuning.wallClock))
       )
-      EngineOps.parse(snapshot.dfen) match
-        case Left(error)   => IO.pure(Left(s"corrupt snapshot dfen: $error"))
-        case Right(state0) =>
+      val restored = for
+        rules    <- engineConfig(snapshot.gameRules)
+        position <- EngineOps.roomPosition(snapshot.dfen, rules)
+        cache    <-
+          if snapshot.pendingDrawOffer.isDefined || !snapshot.pending then Right(TurnCache.empty)
+          else configuredTurnCache(position._1, position._2)
+      yield (rules, position._1, position._2, cache)
+      restored match
+        case Left(error)                           => IO.pure(Left(s"corrupt snapshot dfen or rules: $error"))
+        case Right((rules, state0, rights, cache)) =>
           IO.uncancelable { _ =>
             IO.monotonic.flatMap { now =>
-              // The cache is transient; a pending roll's turns re-derive from the persisted DFEN (dice included).
-              val cache    = restoredTurnCache(snapshot, state0)
               val session0 = Session(
                 state0,
                 snapshot.version,
@@ -2021,7 +2100,10 @@ object GameRoom:
                 resumedActiveRematch = resumedActiveRematch,
                 invitation = invitation.isDefined,
                 lab = snapshot.lab,
-                labActivityAt = restoredLabActivity(snapshot, state0, now, tuning.idleCheck)
+                labActivityAt = restoredLabActivity(snapshot, state0, now, tuning.idleCheck),
+                gameRules = snapshot.gameRules,
+                rules = rules,
+                chess960Rights = rights
               )
               build(
                 session0,
@@ -2030,13 +2112,20 @@ object GameRoom:
                 persistence,
                 gate
               )
-                .flatTap(room => startRestoredRoom(room, snapshot.status))
+                .flatTap(room => startRestoredRoom(room, snapshot.status, snapshot.gameRules.isDefined))
                 .map(Right(_))
             }
           }
 
-  private def restoredTurnCache(snapshot: GameSnapshot, state: GameState): TurnCache =
-    if snapshot.pendingDrawOffer.isDefined || !snapshot.pending then TurnCache.empty else turnCache(state)
+  private def restoredInvitation(snapshot: GameSnapshot, initialJoin: Option[InitialJoinGate]): Option[InvitationGate] =
+    snapshot.invitation.filter(_ => initialJoin.isEmpty).map { gate =>
+      if snapshot.ended && gate.phase == RematchStartupPhase.AwaitingJoins then
+        gate.copy(phase = RematchStartupPhase.Aborted)
+      else gate
+    }
+
+  private def engineConfig(config: Option[GameRules]): Either[String, RulesConfig] =
+    config.fold(Right(RulesConfig.Standard): Either[String, RulesConfig])(_.engineConfig)
 
   private def hasLabDecision(snapshot: GameSnapshot): Boolean =
     snapshot.lab.isDefined && snapshot.started && !snapshot.ended
@@ -2065,9 +2154,9 @@ object GameRoom:
       )
     )
 
-  private def startRestoredRoom(room: GameRoom, status: GameStatus): IO[Unit] = status match
+  private def startRestoredRoom(room: GameRoom, status: GameStatus, configured: Boolean): IO[Unit] = status match
     case GameStatus.Ended(over) => room.completeRestored(over)
-    case _                      => room.runConsumer
+    case _                      => room.runConsumer *> room.resumeConfiguredGame.whenA(configured)
 
   /** Fresh laboratory image, saved strictly by the isolated registry before a consumer or response exists. */
   def laboratorySnapshot(

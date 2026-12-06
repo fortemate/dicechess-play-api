@@ -303,6 +303,33 @@ class RematchStoreSuite extends CatsEffectSuite with TestContainerForAll:
       }
     }
 
+  test("Chess960 successor storage rejects the source's seat order and a different starting position"):
+    withContainers { pg =>
+      store(pg).use { db =>
+        val rules = GameRules.create("dice-chess-960", 0).fold(fail(_), identity)
+        val other = GameRules.create("dice-chess-960", 1).fold(fail(_), identity)
+        val s     = fixture.copy(dfen = rules.initialDfen, gameRules = Some(rules))
+        val good  = initial(s, swap = true)
+        for
+          started <- start(db, s)
+          (id, accepted) = started
+          next      <- GameId.random
+          sameSeats <- db.rematches.commitSuccessor(id, accepted.version, next, initial(s))
+          newStart  <- db.rematches.commitSuccessor(
+            id,
+            accepted.version,
+            next,
+            good.copy(dfen = other.initialDfen, gameRules = Some(other))
+          )
+          result <- db.rematches.commitSuccessor(id, accepted.version, next, good)
+        yield
+          assertEquals(sameSeats, RematchCommit.Rejected)
+          assertEquals(newStart, RematchCommit.Rejected)
+          assertEquals(committed(result).initialSnapshot.players, good.players)
+          assertEquals(committed(result).initialSnapshot.gameRules, Some(rules))
+      }
+    }
+
   test("successive rematches keep root conditions while recording the new final seat assignment and credentials"):
     withContainers { pg =>
       store(pg).use { db =>

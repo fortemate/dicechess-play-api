@@ -8,6 +8,7 @@ import dicechess.play.core.*
 import dicechess.play.core.LaboratoryProtocol.*
 import dicechess.play.game.GameRoom
 import dicechess.play.server.{LaboratoryConfig, LaboratoryRegistry}
+import dicechess.play.server.PlayRegistry.FriendGameOptions
 import dicechess.play.store.PgLaboratoryStore
 import org.testcontainers.utility.DockerImageName
 
@@ -40,10 +41,7 @@ class LaboratoryLifecycleSuite extends munit.CatsEffectSuite with TestContainerF
       .createFriend(
         white,
         black,
-        TimeControl.Fischer(60, 5),
-        Some(TwoPairs),
-        Some(ProtocolVersion),
-        requestedRated = false
+        FriendGameOptions(TimeControl.Fischer(60, 5), Some(TwoPairs), Some(ProtocolVersion))
       )
       .flatMap(result => IO.fromEither(result.leftMap(message => new RuntimeException(message))))
 

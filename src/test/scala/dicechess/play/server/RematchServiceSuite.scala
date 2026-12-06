@@ -97,6 +97,37 @@ class RematchServiceSuite extends CatsEffectSuite with TestContainerForAll:
       }
     }
 
+  test("Chess960 rematches reuse the start, always swap colours, and mint fresh tokens"):
+    withContainers { pg =>
+      resources(pg).use { (db, reg) =>
+        val rules = GameRules.create("opening-pawn-960", 0).fold(fail(_), identity)
+        val first = fixture.copy(
+          dfen = rules.initialDfen,
+          rated = Some(false),
+          gameRules = Some(rules)
+        )
+        for
+          draws   <- Ref.of[IO, Int](0)
+          service <- RematchService.create(reg, db, swapColours = draws.update(_ + 1).as(false))
+          source  <- accepted(db, first)
+          next    <- service.create(source).map(_.fold(fail(_), identity))
+          stored  <- db.rematchSnapshot(next.gameId)
+          changed <- db
+            .save(next.gameId, stored.copy(version = stored.version + 1, gameRules = None))
+            .attempt
+          count <- draws.get
+        yield
+          assertEquals(next.initialSnapshot.gameRules, Some(rules))
+          assertEquals(next.initialSnapshot.dfen, rules.initialDfen)
+          assertEquals(next.initialSnapshot.players(Seat.White), first.players(Seat.Black))
+          assertEquals(next.initialSnapshot.players(Seat.Black), first.players(Seat.White))
+          assertEquals(count, 0)
+          assert(next.initialSnapshot.seatTokens.values.toSet.intersect(first.seatTokens.values.toSet).isEmpty)
+          assertEquals(stored.gameRules, Some(rules))
+          assert(changed.isLeft)
+      }
+    }
+
   test("a lost commit response reads the same durable successor without another colour draw") {
     withContainers { pg =>
       resources(pg).use { (db, reg) =>

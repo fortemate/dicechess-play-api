@@ -77,24 +77,21 @@ final class LaboratoryRegistry private (
   override def createFriend(
       white: Principal,
       black: Principal,
-      timeControl: TimeControl,
-      variant: Option[VariantIdentity],
-      protocolVersion: Option[Int],
-      requestedRated: Boolean,
-      @scala.annotation.unused awaitJoins: Boolean
+      options: PlayRegistry.FriendGameOptions
   ): IO[Either[String, (GameId, GameRoom)]] =
     val modeError =
       if !admissionOpen then Some("laboratory room admission is closed")
-      else if variant != Some(TwoPairs) || protocolVersion != Some(ProtocolVersion) then
+      else if options.variantId.isDefined then Some("friend game variants are unavailable on this registry")
+      else if options.labVariant != Some(TwoPairs) || options.labProtocolVersion != Some(ProtocolVersion) then
         Some("unsupported laboratory variant or protocol")
-      else if requestedRated then Some("laboratory games cannot be rated")
+      else if options.requestedRated then Some("laboratory games cannot be rated")
       else if !human(white) || !human(black) then Some("laboratory games are human-only")
-      else if !validTimeControl(timeControl) then Some("invalid laboratory time control")
+      else if !validTimeControl(options.timeControl) then Some("invalid laboratory time control")
       else if joinWindow <= Duration.Zero then Some("invalid laboratory join window")
       else None
     modeError match
       case Some(error) => IO.pure(Left(error))
-      case None        => mutex.lock.surround(createLocked(white, black, timeControl))
+      case None        => mutex.lock.surround(createLocked(white, black, options.timeControl))
 
   private def createLocked(
       white: Principal,

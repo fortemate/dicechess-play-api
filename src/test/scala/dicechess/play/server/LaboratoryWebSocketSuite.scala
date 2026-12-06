@@ -80,11 +80,7 @@ class LaboratoryWebSocketSuite extends munit.CatsEffectSuite:
       override def createFriend(
           white: Principal,
           black: Principal,
-          timeControl: TimeControl,
-          variant: Option[Lab.VariantIdentity],
-          protocolVersion: Option[Int],
-          requestedRated: Boolean,
-          awaitJoins: Boolean
+          options: PlayRegistry.FriendGameOptions
       ): IO[Either[String, (GameId, GameRoom)]] = IO.pure(Left("unused in WebSocket test"))
 
     EmberServerBuilder

@@ -6,6 +6,7 @@ import dicechess.play.core.*
 import dicechess.play.store.{ArchivedGame, GameArchive, GameArchiveStore, TurnRecord, UserStore}
 import dicechess.play.wire.Codecs.given
 import io.circe.Codec
+import io.circe.generic.semiauto.deriveCodec
 import org.http4s.circe.CirceEntityCodec.given
 import org.http4s.dsl.io.*
 import org.http4s.headers.`Cache-Control`
@@ -54,8 +55,16 @@ final case class GameHistory(
     finishedAt: Instant,
     initialDfen: String,
     turns: List[HistoryTurn],
-    fairness: HistoryFairness
-) derives Codec.AsObject
+    fairness: HistoryFairness,
+    gameRules: Option[GameRules] = None
+)
+
+object GameHistory:
+  private val codec: Codec.AsObject[GameHistory] = deriveCodec
+  given Codec.AsObject[GameHistory]              = Codec.AsObject.from(
+    codec,
+    codec.mapJsonObject(obj => if obj("gameRules").exists(_.isNull) then obj.remove("gameRules") else obj)
+  )
 
 /** Public, unauthenticated replay for a finished game (#178) — the read side of the durable archive `GameArchive`
   * writes (#177). Mounted only when persistence is configured, like `PlayerRoutes`/`LeaderboardRoutes`: without a
@@ -126,7 +135,8 @@ object HistoryRoutes:
                             commit = record.commit,
                             seed = Some(record.serverSeed),
                             clientSeeds = Some(ClientSeeds(record.clientSeedWhite, record.clientSeedBlack))
-                          )
+                          ),
+                          gameRules = record.gameRules
                         )
                         val cacheControl =
                           `Cache-Control`(CacheDirective.public, CacheDirective.`max-age`(RevealedMaxAge))

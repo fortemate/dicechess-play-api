@@ -132,7 +132,7 @@ final class AdmissionGuard private (
       origin.admissionPurpose,
       compensate = (gameId: GameId, _: GameRoom) => registry.abortAndDeregister(gameId)
     ): _ =>
-      registry.createRoomInternal(white, black, timeControl, origin, requestedRated, ladder)
+      registry.createRoomInternal(white, black, GameRegistry.RoomOptions(timeControl, origin, requestedRated, ladder))
 
   /** Advisory check: whether `principal` would currently be admitted for `purpose`. */
   def admits(principal: Principal, purpose: AdmissionPurpose): IO[Boolean] =

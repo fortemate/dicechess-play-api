@@ -1,9 +1,11 @@
 package dicechess.play.server
 
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import com.comcast.ip4s.*
 import dicechess.play.core.*
 import dicechess.play.wire.Codecs.given
+import io.circe.Json
 import io.circe.parser.decode
 import io.circe.syntax.*
 import org.http4s.Method.*
@@ -109,6 +111,48 @@ class GamesByLinkRoutesSuite extends munit.CatsEffectSuite:
         assertEquals(started.startup, None)
         assertEquals(sState.startup, None)
         assert(!started.asJson.noSpaces.contains("startup"))
+
+  test("friend variant rules are stable from creation through GET and WebSocket snapshots"):
+    stack().use: s =>
+      val games   = s.httpBase / "games"
+      val presets =
+        List("dice-chess" -> false, "dice-chess-960" -> true, "opening-pawn" -> false, "opening-pawn-960" -> true)
+      presets.traverse_ { (preset, is960) =>
+        for
+          created <- s.http.expect[CreatedGame](POST(waitingRequest().copy(variantId = Some(preset)), games))
+          state   <- s.http.expect[PublicGameState](games / created.gameId)
+          rules = created.gameRules.getOrElse(fail(s"missing rules for $preset"))
+          _     = assertEquals(rules.presetId, preset)
+          _     = assertEquals(rules.scharnaglNumber.isDefined, is960)
+          _     = assert(rules.scharnaglNumber.forall(number => number >= 0 && number < 960))
+          _     = assertEquals(state.gameRules, Some(rules))
+          _     = assertEquals(state.dfen, rules.initialDfen)
+          _ <- s.ws
+            .connectHighLevel(WSRequest(seatUri(s, created, Seat.White)))
+            .use { socket =>
+              events(socket)
+                .collectFirst { case GameEvent.Snapshot(_, snapshot, _) => snapshot }
+                .compile
+                .lastOrError
+                .timeout(10.seconds)
+                .map(snapshot => assertEquals(snapshot.gameRules, Some(rules)))
+            }
+            .whenA(preset == "opening-pawn-960")
+        yield ()
+      }
+
+  test("POST /games rejects unknown, null and incompatible variant requests"):
+    stack().use: s =>
+      val body  = waitingRequest().copy(variantId = Some("opening-pawn")).asJson
+      val games = s.httpBase / "games"
+      List(
+        body.mapObject(_.add("variantId", Json.fromString("unknown"))),
+        body.mapObject(_.add("variantId", Json.Null)),
+        body.mapObject(_.add("labProtocolVersion", Json.fromInt(1))),
+        body.mapObject(_.add("rated", Json.True))
+      ).traverse_(candidate =>
+        s.http.status(POST(candidate, games)).map(status => assertEquals(status, Status.BadRequest))
+      )
 
   test("a waiting game stays off GET /games and appears once both seats have connected"):
     stack().use: s =>

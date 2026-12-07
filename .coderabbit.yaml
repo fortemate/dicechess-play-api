@@ -19,11 +19,12 @@ reviews:
   collapse_walkthrough: true
 
   auto_review:
-    # Reviews are triggered manually with an "@coderabbitai review" comment.
-    enabled: false
+    enabled: true
     drafts: false
     base_branches:
       - main
+    ignore_usernames:
+      - 'dependabot[bot]'
 
   path_filters:
     - "!**/target/**"

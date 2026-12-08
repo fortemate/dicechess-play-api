@@ -250,9 +250,12 @@ Indexes:
 | `incarnation_id` | `uuid` | no | `gen_random_uuid()` | unique |
 | `webhook_revision` | `uuid` | no | `gen_random_uuid()` | — |
 | `ownership_generation` | `bigint` | no | `0` | — |
+| `manifest` | `jsonb` | yes | — | — |
+| `manifest_revision` | `uuid` | yes | — | — |
 
 Check constraints:
 
+- `CHECK (((manifest IS NULL) = (manifest_revision IS NULL)))`
 - `CHECK (((max_concurrent_games >= 1) AND (max_concurrent_games <= 32)))`
 
 Indexes:

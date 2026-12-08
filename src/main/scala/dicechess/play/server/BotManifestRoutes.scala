@@ -16,8 +16,9 @@ import java.nio.charset.StandardCharsets.UTF_8
 
 /** Transport-independent, private publication of a registered bot's declaration. */
 object BotManifestRoutes:
-  private val StrongTag = """\"([A-Za-z0-9_-]+)\"""".r
-  private val MaxBytes  = 4096
+  private val StrongTag                    = """\"([A-Za-z0-9_-]+)\"""".r
+  private val MaxBytes                     = 4096
+  private val RegisteredBotRequiredMessage = "only a registered bot has a manifest"
 
   def apply(auth: BotAuth, store: BotStore): HttpRoutes[IO] = HttpRoutes.of[IO]:
     case req @ GET -> Root / "bot" / "manifest" =>
@@ -26,7 +27,7 @@ object BotManifestRoutes:
           .botManifest(bot)
           .flatMap:
             case Some(state) => respond(Status.Ok, state)
-            case None        => Forbidden("only a registered bot has a manifest")
+            case None        => Forbidden(RegisteredBotRequiredMessage)
 
     case req @ PUT -> Root / "bot" / "manifest" =>
       withRegisteredBot(auth, req): bot =>
@@ -44,7 +45,7 @@ object BotManifestRoutes:
       .map(_.flatten)
       .flatMap:
         case Some(bot) => action(bot)
-        case None      => BotRoutes.withBot(auth, req)(_ => Forbidden("only a registered bot has a manifest"))
+        case None      => BotRoutes.withBot(auth, req)(_ => Forbidden(RegisteredBotRequiredMessage))
       .map(_.putHeaders(Header.Raw(ci"Cache-Control", "no-store")))
 
   private def publish(
@@ -76,7 +77,7 @@ object BotManifestRoutes:
                       .flatMap:
                         case BotManifestWrite.Accepted(state) => respond(Status.Ok, state)
                         case BotManifestWrite.Stale(state)    => respond(Status.PreconditionFailed, state)
-                        case BotManifestWrite.NotRegistered   => Forbidden("only a registered bot has a manifest")
+                        case BotManifestWrite.NotRegistered   => Forbidden(RegisteredBotRequiredMessage)
 
   private def respond(status: Status, state: BotManifestState): IO[Response[IO]] =
     IO.pure(

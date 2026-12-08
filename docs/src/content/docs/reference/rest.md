@@ -517,7 +517,9 @@ Starts a human-vs-bot game from the catalog:
 { "gameId": "g-42", "token": "seat-secret", "seat": "White" }
 ```
 
-For a casual game, set `ruleset` to one of the catalog's available pairs, for example `{"presetId": "dice-chess-960", "revision": 1}`. Omission requests classical play. The API checks the pair again when seating the game. If the pair is unavailable, the response is `409` with `{"reason": "bot_ruleset_unavailable"}`. Refresh the catalog choices before retrying. Signed-in rated requests use classical rules. Once the game starts, its `gameRules` stay fixed, and a rematch checks current availability again.
+For a casual game, set `ruleset` to one of the catalog's available pairs, for example `{"presetId": "dice-chess-960", "revision": 1}`. Omission requests classical play. The API checks the pair against the bot's current declaration when seating the game. If the pair is unavailable, the response is `409` with `{"reason": "bot_ruleset_unavailable"}`. Refresh the catalog choices before retrying. Signed-in rated requests use classical rules. Once the game starts, its `gameRules` stay fixed.
+
+To play the same bot again, send a new `POST /lobby/play-bot` request.
 
 Errors: `400` bad body, a missing or invalid `guestId` with no session, or an unlimited time control; `404` a name outside the catalog; `409` the caller already has an unfinished catalog game (one at a time, for now) **or** the bot is at its [concurrent-game limit](#concurrent-games); `429` rate limit. No fresh liveness check runs here — `wake` already confirmed the bot moments earlier, and a bot that's gone dark since is handled the same way any registered-webhook bot going quiet mid-game is: the clock forfeits it.
 

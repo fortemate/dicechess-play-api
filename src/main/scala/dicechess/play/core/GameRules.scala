@@ -4,7 +4,7 @@ import dicechess.engine.domain.{Chess960Dfen, FenParser, RulesConfig}
 import io.circe.{Codec, Encoder}
 import io.circe.generic.semiauto.deriveCodec
 
-/** The resolved rules and starting position of a game by link, fixed when the game is created. */
+/** The resolved rules and starting position, fixed when a configured game is created. */
 final case class GameRules(
     presetId: String,
     profile: String,
@@ -32,18 +32,30 @@ object GameRules:
     )
   )
 
+  private val presets = Map(
+    "dice-chess"       -> RulesConfig.Standard,
+    "dice-chess-960"   -> RulesConfig.Chess960,
+    "opening-pawn"     -> RulesConfig.OpeningPawn,
+    "opening-pawn-960" -> RulesConfig.Chess960OpeningPawn
+  )
+
+  def supports(ruleset: GameRuleset): Boolean = presets.get(ruleset.presetId).exists(_.revision == ruleset.revision)
+
   /** Draw the supplied number only for a Chess960 game. */
   def create(presetId: String, scharnaglNumber: => Int): Either[String, GameRules] =
-    val config = presetId match
-      case "dice-chess"       => Right(RulesConfig.Standard)
-      case "dice-chess-960"   => Right(RulesConfig.Chess960)
-      case "opening-pawn"     => Right(RulesConfig.OpeningPawn)
-      case "opening-pawn-960" => Right(RulesConfig.Chess960OpeningPawn)
-      case _                  => Left("Unsupported game variant")
+    presets
+      .get(presetId)
+      .toRight("Unsupported game variant")
+      .flatMap: rules =>
+        val number  = Option.when(rules.isChess960)(scharnaglNumber)
+        val initial =
+          number.fold(Right(FenParser.InitialPosition): Either[String, String])(Chess960Dfen.startingPosition)
+        initial.map(dfen =>
+          GameRules(presetId, rules.profileId, rules.layoutId, rules.rollPolicyId, rules.revision, dfen, number)
+        )
 
-    config.flatMap: rules =>
-      val number  = Option.when(rules.isChess960)(scharnaglNumber)
-      val initial = number.fold(Right(FenParser.InitialPosition): Either[String, String])(Chess960Dfen.startingPosition)
-      initial.map(dfen =>
-        GameRules(presetId, rules.profileId, rules.layoutId, rules.rollPolicyId, rules.revision, dfen, number)
-      )
+/** A declaration or request names a preset and its revision. Play API supplies the resolved board and dice rules. */
+final case class GameRuleset(presetId: String, revision: Int) derives Codec.AsObject
+
+object GameRuleset:
+  val Classical: GameRuleset = GameRuleset("dice-chess", RulesConfig.Standard.revision)

@@ -2,13 +2,14 @@ package dicechess.play.server
 
 import cats.effect.IO
 import cats.syntax.all.*
-import dicechess.play.core.{Challenge, Clocks, GameCommand, GameId, Principal, Seat, TimeControl}
+import dicechess.play.core.{Challenge, Clocks, GameCommand, GameId, GameRules, Principal, Seat, TimeControl}
 import dicechess.play.game.GameRoom
 import dicechess.play.store.BotSeatPolicy
 import dicechess.play.wire.Codecs.given
 import fs2.Stream
 import io.circe.derivation.ConfiguredCodec
 import io.circe.{Codec, Encoder}
+import io.circe.generic.semiauto.deriveCodec
 import io.circe.syntax.*
 import org.http4s.circe.CirceEntityCodec.given
 import org.http4s.dsl.io.*
@@ -160,8 +161,16 @@ final case class BotActiveGame(
     version: Long,
     decision: Option[BotDecision] = None,
     mayOfferDraw: Boolean = false,
-    drawOfferArmed: Boolean = false
-) derives Codec.AsObject
+    drawOfferArmed: Boolean = false,
+    gameRules: Option[GameRules] = None
+)
+
+object BotActiveGame:
+  private val codec: Codec.AsObject[BotActiveGame] = deriveCodec
+  given Codec.AsObject[BotActiveGame]              = Codec.AsObject.from(
+    codec,
+    codec.mapJsonObject(obj => if obj("gameRules").exists(_.isNull) then obj.remove("gameRules") else obj)
+  )
 
 final case class BotGames(games: List[BotActiveGame]) derives Codec.AsObject
 
@@ -379,7 +388,8 @@ object BotRoutes:
                           row.version,
                           decision = row.decision.map(k => BotDecision(k)),
                           mayOfferDraw = row.mayOfferDraw,
-                          drawOfferArmed = row.drawOfferArmed
+                          drawOfferArmed = row.drawOfferArmed,
+                          gameRules = row.gameRules
                         )
             })
             .flatMap(games => Ok(BotGames(games.flatten)))
@@ -735,7 +745,7 @@ object BotRoutes:
       case None        => IO.pure(None)
       case Some(token) => auth.authenticate(token).map(_.collect { case bot: Principal.Bot => bot })
 
-  private def bearer(req: Request[IO]): Option[String] =
+  private[server] def bearer(req: Request[IO]): Option[String] =
     req.headers.get[Authorization].collect { case Authorization(Credentials.Token(AuthScheme.Bearer, token)) =>
       token
     }

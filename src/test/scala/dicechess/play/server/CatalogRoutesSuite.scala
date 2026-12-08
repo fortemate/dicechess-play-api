@@ -2,7 +2,7 @@ package dicechess.play.server
 
 import cats.effect.IO
 import cats.syntax.all.*
-import dicechess.play.core.{Principal, Seat, Side, TimeControl}
+import dicechess.play.core.{BotManifest, GameId, GameRuleset, Principal, Seat, Side, TimeControl}
 import dicechess.play.store.{
   BotCatalogListing,
   BotCatalogState,
@@ -74,7 +74,8 @@ class CatalogRoutesSuite extends munit.CatsEffectSuite:
       webhooks: Option[Webhooks] = None,
       wakeLimiter: Option[AnonMintLimiter] = None,
       playBotLimiter: Option[AnonMintLimiter] = None,
-      declared: Map[(String, String), Int] = Map.empty
+      declared: Map[(String, String), Int] = Map.empty,
+      store: Option[BotStore] = None
   ): IO[HttpRoutes[IO]] =
     (
       wakeLimiter.fold(AnonMintLimiter.create())(IO.pure),
@@ -82,7 +83,7 @@ class CatalogRoutesSuite extends munit.CatsEffectSuite:
     ).mapN((wake, playBot) =>
       CatalogRoutes(
         stubCatalog(listings),
-        stubBots(open, declared),
+        store.getOrElse(stubBots(open, declared)),
         webhooks,
         registry,
         CatalogRoutes.CatalogLimiters(wake, playBot)
@@ -106,14 +107,22 @@ class CatalogRoutesSuite extends munit.CatsEffectSuite:
 
   test("GET /lobby/bots returns catalog cards, derives provisional from RD, and pins the wire shape"):
     val listings = List(
-      BotCatalogListing("acme", "alice", 1720.5, 85.0, Some("aggressive + book"), maxConcurrentGames = 4),
+      BotCatalogListing(
+        "acme",
+        "alice",
+        1720.5,
+        85.0,
+        Some("aggressive + book"),
+        maxConcurrentGames = 4,
+        availableRulesets = List(GameRuleset.Classical, GameRuleset("dice-chess-960", 1))
+      ),
       // RD above the threshold: provisional, but still listed. A neither-busy declaration (1, no active games).
       BotCatalogListing("acme", "fresh", 1500.0, 350.0, None, maxConcurrentGames = 1)
     )
     val expected = parse(
       """{"bots":[
-           {"team":"acme","name":"alice","rating":1720.5,"rd":85.0,"provisional":false,"description":"aggressive + book","available":true},
-           {"team":"acme","name":"fresh","rating":1500.0,"rd":350.0,"provisional":true,"description":null,"available":true}
+           {"team":"acme","name":"alice","rating":1720.5,"rd":85.0,"provisional":false,"description":"aggressive + book","available":true,"availableRulesets":[{"presetId":"dice-chess","revision":1},{"presetId":"dice-chess-960","revision":1}]},
+           {"team":"acme","name":"fresh","rating":1500.0,"rd":350.0,"provisional":true,"description":null,"available":true,"availableRulesets":[{"presetId":"dice-chess","revision":1}]}
          ]}"""
     ).toOption.get
     for
@@ -307,9 +316,49 @@ class CatalogRoutesSuite extends munit.CatsEffectSuite:
       team: String = "acme",
       name: String = "alice",
       timeControl: TimeControl = TimeControl.Fischer(300, 5),
-      preferredColor: Option[Side] = None
+      preferredColor: Option[Side] = None,
+      ruleset: Option[GameRuleset] = None,
+      rated: Boolean = false
   ): Request[IO] =
-    request(Method.POST, "/lobby/play-bot").withEntity(PlayBot(Some(guestId), team, name, timeControl, preferredColor))
+    request(Method.POST, "/lobby/play-bot")
+      .withEntity(PlayBot(Some(guestId), team, name, timeControl, preferredColor, rated, ruleset))
+
+  test("catalog admission checks the current manifest and keeps the resolved rules in the seated game"):
+    val bot: Principal.Bot = Principal.Bot("acme", "alice")
+    val chess960           = GameRuleset("dice-chess-960", 1)
+    for
+      bots     <- BotStore.inMemory
+      _        <- bots.register(bot.team, bot.name, "catalog-test-hash")
+      _        <- bots.setMaxConcurrentGames(bot.team, bot.name, 2)
+      _        <- bots.openToHumans(bot.team, bot.name, None)
+      registry <- freshRegistry
+      routes   <- app(registry, store = Some(bots)).map(_.orNotFound)
+      legacy   <- routes.run(playBotBody(ruleset = Some(chess960)))
+      empty    <- bots.botManifest(bot).map(_.getOrElse(fail("bot is missing")))
+      _ <- bots.replaceBotManifest(bot, empty.revision, BotManifest(1, Some(List(GameRuleset.Classical, chess960))))
+      unadvertised <- routes.run(playBotBody(ruleset = Some(GameRuleset("opening-pawn-960", 1))))
+      started      <- routes.run(playBotBody(ruleset = Some(chess960)))
+      seated       <- started.as[SeekMatch]
+      room         <- registry.get(GameId(seated.gameId)).map(_.getOrElse(fail("game is missing")))
+      before       <- room.snapshot
+      current      <- bots.botManifest(bot).map(_.getOrElse(fail("bot is missing")))
+      _            <- bots.replaceBotManifest(bot, current.revision, BotManifest(1, Some(Nil)))
+      declined   <- routes.run(playBotBody(guestId = "22222222-2222-2222-2222-222222222222", ruleset = Some(chess960)))
+      guestRated <- routes.run(playBotBody(guestId = "22222222-2222-2222-2222-222222222222", rated = true))
+      reason     <- declined.as[Json]
+      after      <- room.snapshot
+    yield
+      assertEquals(legacy.status, Status.Conflict)
+      assertEquals(unadvertised.status, Status.Conflict)
+      assertEquals(started.status, Status.Created)
+      assertEquals(before.gameRules.map(_.presetId), Some(chess960.presetId))
+      assertEquals(before.gameRules.map(_.revision), Some(chess960.revision))
+      assert(before.gameRules.exists(_.scharnaglNumber.isDefined))
+      assertEquals(before.rated, Some(false))
+      assertEquals(declined.status, Status.Conflict)
+      assertEquals(guestRated.status, Status.Conflict)
+      assertEquals(reason, Json.obj("reason" -> "bot_ruleset_unavailable".asJson))
+      assertEquals(after.gameRules, before.gameRules)
 
   test("POST /lobby/play-bot seats the guest on its preferred color and the bot on the other"):
     val guestB = "22222222-2222-2222-2222-222222222222"

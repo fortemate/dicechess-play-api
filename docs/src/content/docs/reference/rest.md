@@ -35,9 +35,37 @@ Covered in depth under [Authentication & Identity](../../authentication/); summa
 | `POST` | `/bot/register` | Claim a durable identity. Token shown once. |
 | `POST` | `/bot/token` | Rotate the token (registered only). |
 | `GET` | `/bot/account` | Current identity. |
+| `GET` · `PUT` | `/bot/manifest` | Read or publish the bot's declaration (registered only). |
 | `POST` | `/bot/ladder/join` · `/bot/ladder/leave` | Opt in/out of the rating ladder (registered only). |
 | `POST` | `/bot/open-to-humans` · `/bot/open-to-humans/leave` | Opt in/out of the human catalog; the open call sets an optional description (registered only). |
 | `GET` · `POST` | `/bot/capacity` | Read or declare how many games you will hold at once (registered only). |
+
+## Bot manifest
+
+Use the registered bot's Bearer token with `GET /bot/manifest`. The response contains `{"manifest": null}` before the first publication and `{"manifest": {…}}` afterwards. It includes a strong, opaque `ETag` and `Cache-Control: no-store`.
+
+Send the complete declaration as JSON to `PUT /bot/manifest`, with the returned ETag, including its quotes, in `If-Match`. Publish once the bot can play every pair it declares. This example enables classical and Chess960 with standard dice for casual catalog games.
+
+```json
+{
+  "schemaVersion": 1,
+  "supportedRulesets": [
+    { "presetId": "dice-chess", "revision": 1 },
+    { "presetId": "dice-chess-960", "revision": 1 }
+  ]
+}
+```
+
+The other revision-one pairs are `opening-pawn` and `opening-pawn-960`. A missing declaration or an omitted `supportedRulesets` field offers classical play. An empty list withdraws all pairs for new casual catalog games. Each published pair must match a server preset and its revision. Duplicate pairs and input order have no effect. A successful write returns `200` with the stored envelope and ETag, and an identical replacement keeps its ETag.
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Malformed JSON or invalid `If-Match`. |
+| `401` / `403` | Missing or invalid authentication, or an identity without a registered bot record. |
+| `412` | Stale `If-Match`. Read the current envelope and ETag from the response before trying again. |
+| `413` / `415` | Body greater than 4 KiB or content type other than `application/json`. |
+| `422` | Unsupported version, field or value. The previous declaration stays in place. |
+| `428` | Missing `If-Match`. |
 
 ## Concurrent games
 
@@ -226,6 +254,7 @@ Every live game you are seated in — the polling counterpart of `GameStart` and
 - **`decision`**: pending decision requiring caller's action before dice can be rolled (e.g. `{"kind": "drawResponse"}`), or `null`.
 - **`mayOfferDraw`**: whether the caller is eligible to arm or offer a draw this turn.
 - **`drawOfferArmed`**: whether the caller currently has a standing draw-offer flag armed.
+- **`gameRules`** is present for a configured rules preset. It contains the resolved rules and initial DFEN, including the Scharnagl number for Chess960. Legacy classical games omit this field.
 
 ## Public discovery
 
@@ -451,8 +480,10 @@ Retrieves a stored rating snapshot by its exact ISO-8601 cutoff timestamp. Its l
 Bots that opened themselves to human play via [`POST /bot/open-to-humans`](#identity), each with the rating summary its catalog card shows. Unlike the leaderboard, a **provisional** bot (RD > 110) is listed and flagged rather than hidden, so a freshly opened bot still appears. `description` is the bot's own blurb (may be `null`). `available` is `true` when the bot is below its declared [concurrent-game limit](#concurrent-games) at the moment the catalog was fetched — **advisory**: the SPA fetches this list once per visit rather than polling, so a bot's actual state can move before you click. The authoritative gate is still `wake` (below) and, ultimately, `play-bot`'s `409`.
 
 ```json
-{ "bots": [{ "team": "acme", "name": "alice", "rating": 1720.5, "rd": 85.0, "provisional": false, "description": "aggressive + book", "available": true }] }
+{ "bots": [{ "team": "acme", "name": "alice", "rating": 1720.5, "rd": 85.0, "provisional": false, "description": "aggressive + book", "available": true, "availableRulesets": [{ "presetId": "dice-chess", "revision": 1 }] }] }
 ```
+
+`availableRulesets` lists the exact pairs the server currently offers against the bot in casual games. Use classical as the fallback when an older server omits the field. An empty list means no casual pairs are available.
 
 ### Wake a catalog bot
 
@@ -485,6 +516,8 @@ Starts a human-vs-bot game from the catalog:
 ```json
 { "gameId": "g-42", "token": "seat-secret", "seat": "White" }
 ```
+
+For a casual game, set `ruleset` to one of the catalog's available pairs, for example `{"presetId": "dice-chess-960", "revision": 1}`. Omission requests classical play. The API checks the pair again when seating the game. If the pair is unavailable, the response is `409` with `{"reason": "bot_ruleset_unavailable"}`. Refresh the catalog choices before retrying. Signed-in rated requests use classical rules. Once the game starts, its `gameRules` stay fixed, and a rematch checks current availability again.
 
 Errors: `400` bad body, a missing or invalid `guestId` with no session, or an unlimited time control; `404` a name outside the catalog; `409` the caller already has an unfinished catalog game (one at a time, for now) **or** the bot is at its [concurrent-game limit](#concurrent-games); `429` rate limit. No fresh liveness check runs here — `wake` already confirmed the bot moments earlier, and a bot that's gone dark since is handled the same way any registered-webhook bot going quiet mid-game is: the clock forfeits it.
 

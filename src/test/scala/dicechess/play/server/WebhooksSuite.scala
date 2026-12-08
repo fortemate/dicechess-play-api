@@ -196,7 +196,8 @@ class WebhooksSuite extends munit.CatsEffectSuite:
       secrets: Ref[IO, List[String]],
       registry: GameRegistry,
       delivered: Ref[IO, Int],
-      badSignatures: Ref[IO, Int]
+      badSignatures: Ref[IO, Int],
+      observe: WebhookEnvelope => IO[Unit] = _ => IO.unit
   ): HttpApp[IO] =
     HttpApp[IO] { req =>
       req.bodyText.compile.string.flatMap { body =>
@@ -216,7 +217,8 @@ class WebhooksSuite extends munit.CatsEffectSuite:
                   case Left(_)         => IO.pure(Response[IO](Status.BadRequest))
                   case Right(envelope) =>
                     assertEquals(envelope.state.legalMoves, None, "webhook state must omit the inline tree")
-                    delivered.update(_ + 1) *> resolveMoves(registry, envelope).flatMap(m => Ok(BotMove(m).asJson))
+                    observe(envelope) *> delivered.update(_ + 1) *>
+                      resolveMoves(registry, envelope).flatMap(m => Ok(BotMove(m).asJson))
             }
       }
     }
@@ -627,6 +629,54 @@ class WebhooksSuite extends munit.CatsEffectSuite:
         yield ()
       }
     yield ()
+
+  test("a webhook bot receives Chess960 rules before its first catalog decision and plays a legal turn"):
+    val rules              = GameRules.create("dice-chess-960", 0).fold(fail(_), identity)
+    val bot: Principal.Bot = Principal.Bot("example", "pilot")
+    for
+      registry  <- GameRegistry.create(diceSource = () => IO.pure(alwaysMovableDice))
+      store     <- WebhookStore.inMemory
+      secrets   <- Ref.of[IO, List[String]](Nil)
+      delivered <- Ref.of[IO, Int](0)
+      badSig    <- Ref.of[IO, Int](0)
+      first     <- Deferred[IO, WebhookEnvelope]
+      endpoint = botEndpoint(secrets, registry, delivered, badSig, first.complete(_).void)
+      _ <- service(registry, store, Client.fromHttpApp(endpoint)).use { webhooks =>
+        for
+          hook <- webhooks.register(bot, "https://bot.example/hook").map(_.toOption.get)
+          _    <- secrets.set(List(hook.secret))
+          made <- registry.createRoomInternal(
+            bot,
+            Principal.Guest("pilot-player"),
+            GameRegistry.RoomOptions(TimeControl.Fischer(300, 5), GameOrigin.Catalog, gameRules = Some(rules))
+          )
+          (id, room) = made.toOption.get
+          _        <- room.submit(Seat.White, GameCommand.SubmitSeed(seed))
+          _        <- room.submit(Seat.Black, GameCommand.SubmitSeed(seed))
+          _        <- webhooks.attachSweep
+          decision <- first.get.timeout(10.seconds)
+          moves    <- room.subscribe
+            .collect {
+              case GameEvent.Snapshot(_, _, turn :: _)            => turn.moves
+              case GameEvent.TurnPlayed(_, Seat.White, played, _) => played
+            }
+            .head
+            .compile
+            .lastOrError
+            .timeout(10.seconds)
+          _    <- room.submit(Seat.Black, GameCommand.Resign)
+          over <- room.result.timeout(10.seconds)
+        yield
+          assertEquals(decision.gameId, id.value)
+          assertEquals(decision.state.gameRules, Some(rules))
+          assertEquals(decision.state.rated, Some(false))
+          assertEquals(decision.seat, Seat.White)
+          assert(decision.state.dicePending)
+          assert(moves.nonEmpty)
+          assertEquals(over.termination, Termination.Resign)
+      }
+      rejected <- badSig.get
+    yield assertEquals(rejected, 0)
 
   test("two webhook-driven seats play a full game to a natural end, every delivery HMAC-verified"):
     for

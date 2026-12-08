@@ -1,7 +1,8 @@
 package dicechess.play.server
 
 import cats.effect.IO
-import dicechess.play.store.{BotStore, OwnedBot, OwnerClaim}
+import dicechess.play.core.{BotManifest, Principal}
+import dicechess.play.store.{BotManifestState, BotManifestWrite, BotStore, OwnedBot, OwnerClaim}
 
 /** The ownership half of [[BotStore]], inert (#253). Four suites build their own `BotStore` double for reasons that
   * have nothing to do with ownership, and each needed the same four no-op members — so one interface addition meant
@@ -15,3 +16,6 @@ trait UnownedBotStore extends BotStore:
   def claimOwner(team: String, name: String, owner: String): IO[OwnerClaim] = IO.pure(OwnerClaim.NotRegistered)
   def releaseOwner(team: String, name: String, owner: String): IO[Boolean]  = IO.pure(false)
   def botsOwnedBy(owner: String): IO[List[OwnedBot]]                        = IO.pure(Nil)
+  def botManifest(bot: Principal.Bot): IO[Option[BotManifestState]]         = IO.pure(None)
+  def replaceBotManifest(bot: Principal.Bot, expectedRevision: String, manifest: BotManifest): IO[BotManifestWrite] =
+    IO.pure(BotManifestWrite.NotRegistered)

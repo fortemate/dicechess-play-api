@@ -233,7 +233,8 @@ final class GameRoom private (
               pub.version,
               decision,
               mayOffer,
-              armed
+              armed,
+              pub.gameRules
             )
           )
 
@@ -1693,7 +1694,8 @@ object GameRoom:
       version: Long,
       decision: Option[String],
       mayOfferDraw: Boolean,
-      drawOfferArmed: Boolean
+      drawOfferArmed: Boolean,
+      gameRules: Option[GameRules]
   )
 
   private enum Msg:

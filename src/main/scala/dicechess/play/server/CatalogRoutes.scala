@@ -3,10 +3,11 @@ package dicechess.play.server
 import cats.effect.IO
 import cats.syntax.all.*
 import dicechess.play.core.*
+import dicechess.play.game.GameRoom
 import dicechess.play.rating.Glicko2
 import dicechess.play.store.{BotCatalogListing, BotCatalogStore, BotStore}
 import dicechess.play.wire.Codecs.given
-import io.circe.Codec
+import io.circe.{Codec, Json}
 import io.circe.derivation.ConfiguredCodec
 import org.http4s.HttpRoutes
 import org.http4s.circe.CirceEntityCodec.given
@@ -32,7 +33,8 @@ final case class CatalogBot(
     rd: Double,
     provisional: Boolean,
     description: Option[String],
-    available: Boolean
+    available: Boolean,
+    availableRulesets: List[GameRuleset]
 ) derives Codec.AsObject
 
 /** The human-facing bot catalog. */
@@ -70,7 +72,8 @@ final case class PlayBot(
     name: String,
     timeControl: TimeControl,
     preferredColor: Option[Side] = None,
-    rated: Boolean = false
+    rated: Boolean = false,
+    ruleset: Option[GameRuleset] = None
 ) derives ConfiguredCodec
 
 /** Public, unauthenticated read of the human-facing bot catalog (ADR-0014, E2), the wake probe that precedes starting a
@@ -82,6 +85,7 @@ final case class PlayBot(
   * called for.
   */
 object CatalogRoutes:
+  private val RulesetUnavailable = "bot_ruleset_unavailable"
 
   /** The two per-IP budgets this unauthenticated surface carries. Same type, so only the field names distinguish them:
     * `wake` gates the scale-to-zero probe, `playBot` the game start the visitor reaches through it.
@@ -158,7 +162,8 @@ object CatalogRoutes:
         rd = listing.rd,
         provisional = listing.rd > Glicko2.ProvisionalDeviationThreshold,
         description = listing.description,
-        available = active < maxAvailable
+        available = active < maxAvailable,
+        availableRulesets = listing.availableRulesets
       )
     }
 
@@ -219,7 +224,7 @@ object CatalogRoutes:
         val target: Principal.Bot = Principal.Bot(body.team, body.name)
         bots.openToHumansBots.flatMap { open =>
           if !open.contains(target) then NotFound()
-          else seatGame(player, body, target, registry, guard)
+          else seatGame(player, body, target, bots, registry, guard)
         }
     }
 
@@ -228,22 +233,36 @@ object CatalogRoutes:
       player: Principal,
       body: PlayBot,
       target: Principal.Bot,
+      bots: BotStore,
       registry: GameRegistry,
       guard: SeatGuard
   ): IO[Response[IO]] =
     seatAssignment(body.preferredColor, player, target).flatMap { (white, black, playerSeat) =>
-      guard.admissionGuard
-        .admitAndCreate(
-          registry,
-          white,
-          black,
-          body.timeControl,
-          GameOrigin.Catalog,
-          requestedRated = body.rated
-        )
+      val ratedSelection = body.rated && player.isInstanceOf[Principal.User]
+      val admitted       = guard.admissionGuard.admit[GameRoom](
+        List(white, black),
+        GameOrigin.Catalog.admissionPurpose,
+        compensate = (gameId, _) => registry.abortAndDeregister(gameId)
+      ): _ =>
+        resolveRuleset(body.ruleset, ratedSelection, bots, target).flatMap:
+          case Left(error)  => IO.pure(Left(error))
+          case Right(rules) =>
+            registry.createRoomInternal(
+              white,
+              black,
+              GameRegistry.RoomOptions(
+                body.timeControl,
+                GameOrigin.Catalog,
+                requestedRated = body.rated,
+                gameRules = rules
+              )
+            )
+      admitted
         .flatMap:
           case Left(AdmissionGuard.AdmissionError.Busy(_)) =>
             Conflict("that bot is busy — it is at its concurrent-game limit; try another or retry soon")
+          case Left(AdmissionGuard.AdmissionError.Failed(RulesetUnavailable)) =>
+            Conflict(Json.obj("reason" -> Json.fromString(RulesetUnavailable)))
           case Left(AdmissionGuard.AdmissionError.Failed(error)) =>
             BadRequest(error)
           case Right((gameId, room)) =>
@@ -252,6 +271,25 @@ object CatalogRoutes:
               case None        =>
                 registry.abortAndDeregister(gameId) *> InternalServerError("missing seat token")
     }
+
+  /** Check the bot's declaration inside the seating reservation. Playing a configured game uses this resolved snapshot.
+    */
+  private def resolveRuleset(
+      choice: Option[GameRuleset],
+      ratedSelection: Boolean,
+      bots: BotStore,
+      target: Principal.Bot
+  ): IO[Either[String, Option[GameRules]]] =
+    val requested = choice.getOrElse(GameRuleset.Classical)
+    if ratedSelection then IO.pure(Either.cond(requested == GameRuleset.Classical, None, RulesetUnavailable))
+    else
+      bots
+        .botManifest(target)
+        .map: current =>
+          if !BotManifest.availableRulesets(current.flatMap(_.manifest)).contains(requested) then
+            Left(RulesetUnavailable)
+          else if choice.isEmpty then Right(None)
+          else GameRules.create(requested.presetId, SecureRandom().nextInt(960)).map(Some(_))
 
   /** `(white, black, playerSeat)`: the human's chosen side if given, otherwise a coin flip — the ADR's "random by
     * default" policy.

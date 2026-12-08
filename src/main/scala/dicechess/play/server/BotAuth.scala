@@ -39,6 +39,9 @@ final class BotAuth private (
       case (configured, bot) if MessageDigest.isEqual(configured.getBytes(UTF_8), presented) => bot
     }
 
+  private[server] def authenticateRegistered(token: String): IO[Option[Principal.Bot]] =
+    store.authenticate(sha256Hex(token))
+
   /** Full authentication: a static token, else a registered one (an indexed lookup by the token's SHA-256 — only the
     * hash is ever stored or compared, and both key spaces are high-entropy random, so lookups leak nothing useful),
     * else a live ephemeral anon token. Anon expiry uses monotonic time (immune to wall-clock / NTP shifts); an expired
@@ -48,7 +51,7 @@ final class BotAuth private (
     authenticateStatic(token) match
       case found @ Some(_) => IO.pure(found)
       case None            =>
-        store.authenticate(sha256Hex(token)).flatMap {
+        authenticateRegistered(token).flatMap {
           case found @ Some(_) => IO.pure(found)
           case None            =>
             IO.monotonic.flatMap: now =>

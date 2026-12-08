@@ -13,6 +13,7 @@ import dicechess.play.server.{
   AuthSession,
   BotAuth,
   BotEvents,
+  BotManifestRoutes,
   BotRoutes,
   CatalogRoutes,
   Challenges,
@@ -549,6 +550,7 @@ object Main extends IOApp.Simple:
                   catalog <+> playerGames <+> history <+> gameRating <+> ingest <+> auth <+> me <+>
                   ownerBots <+> adminBots <+> managedWebhooks <+> showcaseRoutes <+> rematchRoutes <+>
                   WebhookRoutes(botAuth, webhookService, webhookLimit, pgStore) <+>
+                  BotManifestRoutes(botAuth, botStore) <+>
                   BotRoutes(
                     botAuth,
                     challenges,

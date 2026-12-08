@@ -125,6 +125,35 @@ class PgGameStoreSuite extends CatsEffectSuite with TestContainerForAll:
       }
     }
 
+  test("a bot manifest is a durable compare-and-set and the catalog exposes the winning rulesets"):
+    withContainers { pg =>
+      val bot: Principal.Bot = Principal.Bot("manifest-suite", "pilot")
+      val classic            = BotManifest(1, Some(List(GameRuleset.Classical)))
+      val chess960           = classic.copy(supportedRulesets = Some(List(GameRuleset("dice-chess-960", 1))))
+      store(pg).use { db =>
+        for
+          _    <- db.register(bot.team, bot.name, "manifest-suite-hash")
+          boot <- db.botManifest(bot)
+          empty = boot.getOrElse(fail("registered bot must have an empty manifest state"))
+          writes <- (
+            db.replaceBotManifest(bot, empty.revision, classic),
+            db.replaceBotManifest(bot, empty.revision, chess960)
+          ).parTupled
+          saved   <- db.botManifest(bot)
+          _       <- db.openToHumans(bot.team, bot.name, None)
+          listing <- db.catalogBots.map(_.find(b => b.team == bot.team && b.name == bot.name))
+          _       <- db.closeToHumans(bot.team, bot.name)
+        yield
+          val results  = List(writes._1, writes._2)
+          val accepted = results.collect { case BotManifestWrite.Accepted(state) => state }
+          val stale    = results.collect { case BotManifestWrite.Stale(state) => state }
+          assertEquals(accepted.size, 1)
+          assertEquals(stale, accepted)
+          assertEquals(saved, accepted.headOption)
+          assertEquals(listing.map(_.availableRulesets), saved.map(s => BotManifest.availableRulesets(s.manifest)))
+      }
+    }
+
   test("bot rating state: fresh registration is provisional, on_ladder toggles atomically, unregistered is None"):
     withContainers { pg =>
       store(pg).use { db =>

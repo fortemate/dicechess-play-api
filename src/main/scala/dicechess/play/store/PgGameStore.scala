@@ -12,6 +12,7 @@ import doobie.hikari.HikariTransactor
 import doobie.util.ExecutionContexts
 import doobie.util.fragments
 import dicechess.play.core.{
+  BotManifest,
   GameId,
   GameOrigin,
   GameOver,
@@ -905,6 +906,41 @@ final class PgGameStore private (
       .timeout(SaveTimeout)
       .map(_.map(Principal.Bot(_, _)))
 
+  def botManifest(bot: Principal.Bot): IO[Option[BotManifestState]] =
+    manifestRow(bot)
+      .query[(Option[UUID], Option[Json])]
+      .option
+      .flatMap(_.traverse((revision, manifest) => decodeManifest(revision, manifest)))
+      .transact(xa)
+      .timeout(SaveTimeout)
+
+  def replaceBotManifest(bot: Principal.Bot, expectedRevision: String, manifest: BotManifest): IO[BotManifestWrite] =
+    IO(UUID.randomUUID()).flatMap: nextRevision =>
+      (manifestRow(bot) ++ fr"FOR UPDATE")
+        .query[(Option[UUID], Option[Json])]
+        .option
+        .flatMap:
+          case None                     => BotManifestWrite.NotRegistered.pure[ConnectionIO]
+          case Some((revision, stored)) =>
+            decodeManifest(revision, stored).flatMap: current =>
+              current.replace(expectedRevision, nextRevision.toString, manifest) match
+                case result @ BotManifestWrite.Accepted(next) if next != current =>
+                  sql"""UPDATE play.bots SET manifest = ${manifest.asJson}, manifest_revision = $nextRevision
+                        WHERE team = ${bot.team} AND name = ${bot.name}""".update.run.as(result)
+                case result => result.pure[ConnectionIO]
+        .transact(xa)
+        .timeout(SaveTimeout)
+
+  private def manifestRow(bot: Principal.Bot): Fragment =
+    fr"""SELECT manifest_revision, manifest FROM play.bots WHERE team = ${bot.team} AND name = ${bot.name}"""
+
+  private def decodeManifest(revision: Option[UUID], stored: Option[Json]): ConnectionIO[BotManifestState] =
+    stored
+      .traverse(_.as[BotManifest])
+      .liftTo[ConnectionIO]
+      .map: manifest =>
+        revision.fold(BotManifestState.empty)(value => BotManifestState(value.toString, manifest))
+
   def rotate(team: String, name: String, newTokenHash: String): IO[Boolean] =
     sql"""UPDATE play.bots SET token_hash = $newTokenHash, rotated_at = now()
           WHERE team = $team AND name = $name""".update.run
@@ -1184,18 +1220,30 @@ final class PgGameStore private (
   def catalogBots: IO[List[BotCatalogListing]] =
     sql"""SELECT b.team, b.name,
                  COALESCE(r.rating, ${Glicko.Initial.rating}), COALESCE(r.rd, ${Glicko.Initial.deviation}),
-                 b.description, b.max_concurrent_games
+                 b.description, b.max_concurrent_games, b.manifest
           FROM play.bots b
           LEFT JOIN play.bot_ratings r
             ON r.team = b.team AND r.name = b.name AND r.category = ${RatingCategory.Default.wireName}
           WHERE b.open_to_humans = true
           ORDER BY COALESCE(r.rating, ${Glicko.Initial.rating}) DESC, b.team, b.name"""
-      .query[(String, String, Double, Double, Option[String], Int)]
+      .query[(String, String, Double, Double, Option[String], Int, Option[Json])]
       .to[List]
       .transact(xa)
       .timeout(SaveTimeout)
-      .map(_.map { case (team, name, rating, rd, description, maxConcurrentGames) =>
-        BotCatalogListing(team, name, rating, rd, description, maxConcurrentGames)
+      .flatMap(_.traverse { case (team, name, rating, rd, description, maxConcurrentGames, stored) =>
+        stored
+          .traverse(_.as[BotManifest])
+          .liftTo[IO]
+          .map: manifest =>
+            BotCatalogListing(
+              team,
+              name,
+              rating,
+              rd,
+              description,
+              maxConcurrentGames,
+              BotManifest.availableRulesets(manifest)
+            )
       })
 
   // ── WebhookStore (F.2, #104) ────────────────────────────────────────────────

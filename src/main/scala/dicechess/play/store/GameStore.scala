@@ -6,6 +6,7 @@ import dicechess.play.core.*
 import dicechess.play.game.EngineOps
 import dicechess.play.ingest.PlaysiteIngest
 import dicechess.play.rating.{RatingSnapshot, RatingSnapshotSummary}
+import java.util.UUID
 import scala.annotation.unused
 import io.circe.generic.semiauto.deriveCodec
 import io.circe.syntax.*
@@ -110,12 +111,17 @@ final case class GameSnapshot(
 
   private[store] def validateGameRules: Either[String, Unit] =
     gameRules.traverse_ { rules =>
+      val bots            = players.values.count(_.isInstanceOf[Principal.Bot])
+      val supportedOrigin = origin.exists:
+        case GameOrigin.Direct  => bots == 0
+        case GameOrigin.Catalog => players.size == 2 && bots == 1
+        case _                  => false
       for
         _ <- Either.cond(
-          isClassic && origin.contains(GameOrigin.Direct) && !rated.contains(true) && !ladder.contains(true) &&
-            !players.values.exists(_.isInstanceOf[Principal.Bot]),
+          isClassic && supportedOrigin && !rated.contains(true) && !ladder.contains(true) &&
+            ratingDomain.forall(_ == RatingDomain.Casual),
           (),
-          "game rules require a casual friend game"
+          "game rules require a casual friend or catalog game"
         )
         _ <- Either.cond(version != 0 || dfen == rules.initialDfen, (), "game rules and starting position disagree")
         _ <- rules.engineConfig
@@ -427,27 +433,34 @@ trait BotStore:
   /** Every registered bot currently open to human catalog games — the catalog's candidate pool (ADR-0014). */
   def openToHumansBots: IO[List[Principal.Bot]]
 
+  /** The current declaration, including an empty state for a registered bot that has never published. */
+  def botManifest(bot: Principal.Bot): IO[Option[BotManifestState]]
+
+  /** Compare and replace one bot's declaration in the same transaction. */
+  def replaceBotManifest(bot: Principal.Bot, expectedRevision: String, manifest: BotManifest): IO[BotManifestWrite]
+
 object BotStore:
   /** In-memory mode (no `PLAY_DB_URL`): registration works for the process's lifetime — durability, like game
-    * persistence, is what the database adds. Four refs: identity by token hash (as before), and rating, catalog and
-    * declared-capacity state keyed by `(team, name)` so each survives a token rotation (which changes the hash but not
-    * the identity).
+    * persistence, is what the database adds. Rating, catalog, capacity and declarations are keyed by identity so they
+    * survive token rotation.
     */
   def inMemory: IO[BotStore] =
     (
       cats.effect.Ref.of[IO, Map[String, Principal.Bot]](Map.empty),
       cats.effect.Ref.of[IO, Map[(String, String), BotRating]](Map.empty),
       cats.effect.Ref.of[IO, Map[(String, String), (Boolean, Option[String])]](Map.empty),
-      cats.effect.Ref.of[IO, Map[(String, String), Int]](Map.empty)
-    ).mapN { (byHash, ratings, catalog, capacities) =>
-      new InMemoryBotStore(byHash, ratings, catalog, capacities)
+      cats.effect.Ref.of[IO, Map[(String, String), Int]](Map.empty),
+      cats.effect.Ref.of[IO, Map[Principal.Bot, BotManifestState]](Map.empty)
+    ).mapN { (byHash, ratings, catalog, capacities, manifests) =>
+      new InMemoryBotStore(byHash, ratings, catalog, capacities, manifests)
     }
 
   final private class InMemoryBotStore(
       byHash: cats.effect.Ref[IO, Map[String, Principal.Bot]],
       ratings: cats.effect.Ref[IO, Map[(String, String), BotRating]],
       catalog: cats.effect.Ref[IO, Map[(String, String), (Boolean, Option[String])]],
-      capacities: cats.effect.Ref[IO, Map[(String, String), Int]]
+      capacities: cats.effect.Ref[IO, Map[(String, String), Int]],
+      manifests: cats.effect.Ref[IO, Map[Principal.Bot, BotManifestState]]
   ) extends BotStore:
     def register(team: String, name: String, tokenHash: String, owner: Option[String]): IO[Boolean] =
       byHash
@@ -460,7 +473,20 @@ object BotStore:
     private def seedBotState(team: String, name: String, owner: Option[String]): IO[Unit] =
       ratings.update(_.updated((team, name), BotRating.initial.copy(ownerExternalId = owner))) *>
         catalog.update(_.updated((team, name), (false, None))) *>
-        capacities.update(_.updated((team, name), BotSeatPolicy.DefaultMaxConcurrentGames))
+        capacities.update(_.updated((team, name), BotSeatPolicy.DefaultMaxConcurrentGames)) *>
+        manifests.update(_.updated(Principal.Bot(team, name), BotManifestState.empty))
+
+    def botManifest(bot: Principal.Bot): IO[Option[BotManifestState]] = manifests.get.map(_.get(bot))
+
+    def replaceBotManifest(bot: Principal.Bot, expectedRevision: String, manifest: BotManifest): IO[BotManifestWrite] =
+      IO(UUID.randomUUID().toString).flatMap: revision =>
+        manifests.modify: existing =>
+          existing.get(bot) match
+            case None          => (existing, BotManifestWrite.NotRegistered)
+            case Some(current) =>
+              current.replace(expectedRevision, revision, manifest) match
+                case result @ BotManifestWrite.Accepted(next) => (existing.updated(bot, next), result)
+                case result                                   => (existing, result)
 
     def authenticate(tokenHash: String): IO[Option[Principal.Bot]] = byHash.get.map(_.get(tokenHash))
 
@@ -1240,7 +1266,8 @@ final case class BotCatalogListing(
     rating: Double,
     rd: Double,
     description: Option[String],
-    maxConcurrentGames: Int
+    maxConcurrentGames: Int,
+    availableRulesets: List[GameRuleset] = List(GameRuleset.Classical)
 )
 
 /** Read seam for the human-facing bot catalog (ADR-0014) — Postgres only, like [[LeaderboardStore]]: it reads the

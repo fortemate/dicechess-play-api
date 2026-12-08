@@ -314,6 +314,8 @@ For Java Bot Runtime `3.0.0`, call `WebhookHandler.withLegalMovesFetch()` if you
 
 A bot that computes turns locally must compare `state.rulesVersion` with its bundled rules version; on a mismatch or an absent/`null` value, fetch `GET /games/{id}/moves` for the authoritative tree.
 
+For a configured preset, `state.gameRules` contains the rules fixed at seating, including the exact preset and revision, the initial DFEN, and the Scharnagl number in Chess960. Read it on the first decision and after reconnect. The server move tree already uses these rules, including rook-target notation for Chess960 castling.
+
 ### Draw decision delivery (`drawDecision`)
 
 If your webhook declared the `"draws"` capability and the opponent offered a draw, the server pauses auto-roll and POSTs a `drawDecision` request **without dice**:

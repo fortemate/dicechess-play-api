@@ -123,6 +123,20 @@ class GameArchiveSuite extends munit.FunSuite:
     assertEquals(record.initialDfen, rules.initialDfen)
     assertEquals(record.gameRules, Some(rules))
 
+  test("configured catalog snapshots require a casual human-versus-bot game"):
+    val rules   = GameRules.create("dice-chess-960", 0).fold(fail(_), identity)
+    val catalog = snapshot(ended(GameResult.Win(Side.White), Termination.Resign), rated = Some(false))
+      .copy(origin = Some(GameOrigin.Catalog), gameRules = Some(rules))
+    assert(LaboratoryCodecs.encodeValidated(catalog).isRight)
+    assertEquals(catalog.asJson.as[GameSnapshot], Right(catalog))
+    assert(LaboratoryCodecs.encodeValidated(catalog.copy(ratingDomain = Some(RatingDomain.Training))).isLeft)
+    val botSeats = catalog.players.updated(Seat.White, Principal.Bot("example", "other"))
+    assert(LaboratoryCodecs.encodeValidated(catalog.copy(players = botSeats)).isLeft)
+
+    val archived =
+      GameArchive.payload(catalog).flatMap(GameArchive.decode(_).toOption).getOrElse(fail("missing archive"))
+    assertEquals(archived.gameRules, Some(rules))
+
   test("a malformed snapshot missing a seat produces no archive row (mirrors PgGameStore.finishedGameOf)"):
     val malformed = snapshot(ended(GameResult.Win(Side.White), Termination.KingCaptured))
       .copy(players = Map(Seat.White -> Principal.Guest("w-uuid"))) // Black seat missing

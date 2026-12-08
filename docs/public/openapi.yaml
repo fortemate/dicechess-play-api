@@ -156,6 +156,39 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Account' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /bot/manifest:
+    get:
+      tags: [Identity]
+      summary: Read the registered bot's declaration
+      responses:
+        '200': { $ref: '#/components/responses/BotManifest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/RegisteredOnly' }
+    put:
+      tags: [Identity]
+      summary: Replace the registered bot's declaration
+      description: An identical replacement retains its ETag.
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: { type: string }
+          description: One strong ETag copied from the preceding response, including the quotes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BotManifest' }
+      responses:
+        '200': { $ref: '#/components/responses/BotManifest' }
+        '400': { description: Malformed JSON or invalid If-Match. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/RegisteredOnly' }
+        '412': { $ref: '#/components/responses/BotManifest' }
+        '413': { description: Request body exceeds 4 KiB. }
+        '415': { description: Request body must use application/json. }
+        '422': { description: Unsupported manifest version, field or value. }
+        '428': { description: If-Match is required. }
   /bot/ladder/join:
     post:
       tags: [Identity]
@@ -916,10 +949,10 @@ paths:
   /lobby/play-bot:
     post:
       tags: [Leaderboard]
-      summary: Start a guest-vs-bot game from the catalog (public)
+      summary: Start a human-vs-bot game from the catalog (public)
       description: >
-        Starts a game between a guest and a catalog bot. timeControl is mandatory (no unlimited
-        catalog games); preferredColor is optional (omitted = random seat). No fresh liveness
+        Starts a game between a human and a catalog bot. timeControl is mandatory (no unlimited
+        catalog games) and preferredColor is optional (omitted = random seat). No fresh liveness
         check runs here — wake already confirmed the bot; a bot gone quiet since is handled the
         same as any registered-webhook bot going quiet mid-game: the clock forfeits it.
       security: []
@@ -930,13 +963,23 @@ paths:
             schema: { $ref: '#/components/schemas/PlayBotRequest' }
       responses:
         '201':
-          description: The guest's seat in the new game.
+          description: The player's seat in the new game.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PlayBotMatch' }
         '400': { description: Bad body, invalid guestId, or an unlimited time control. }
         '404': { description: No such name in the catalog. }
-        '409': { description: The guest already has an unfinished catalog game, or the bot is at its concurrent-game limit. }
+        '409':
+          description: An unavailable ruleset, an unfinished catalog game, or the bot is at capacity.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reason]
+                properties:
+                  reason: { const: bot_ruleset_unavailable }
+            text/plain:
+              schema: { type: string }
         '429': { description: Rate limit exceeded. }
   /showcase:
     get:
@@ -1689,6 +1732,22 @@ components:
       description: Rate limited — check the `Retry-After` header.
     RegisteredOnly:
       description: The caller is anonymous or static; this feature needs a registered identity.
+    BotManifest:
+      description: The saved declaration or null before first publication. On 412 this is the current state and ETag.
+      headers:
+        ETag:
+          description: Strong opaque revision of the returned declaration.
+          schema: { type: string }
+        Cache-Control:
+          schema: { type: string, const: no-store }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [manifest]
+            properties:
+              manifest:
+                anyOf: [{ $ref: '#/components/schemas/BotManifest' }, { type: 'null' }]
     ManagedWebhookSlot:
       description: Authoritative redacted webhook slot.
       headers:
@@ -1803,7 +1862,11 @@ components:
             Below its declared concurrent-game limit as of this fetch. Advisory — the catalog is
             fetched once per visit, not polled, so the bot's actual state can move before a click;
             the wake probe and play-bot's 409 remain authoritative.
-      required: [team, name, rating, rd, provisional, available]
+        availableRulesets:
+          type: array
+          description: Exact preset and revision pairs available for new casual catalog games. May be empty.
+          items: { $ref: '#/components/schemas/GameRuleset' }
+      required: [team, name, rating, rd, provisional, available, availableRulesets]
     BotCatalog:
       type: object
       properties:
@@ -1845,6 +1908,9 @@ components:
           description: >-
             Optional, defaults to false. Any registered bot can be played rated — there is no curated roster.
             A guest player (no account session) always plays casual regardless of this field.
+        ruleset:
+          $ref: '#/components/schemas/GameRuleset'
+          description: Select an available pair for a casual game. Omission requests classical play.
       required: [team, name, timeControl]
     ShowcaseBot:
       type: object
@@ -2095,6 +2161,7 @@ components:
         timeControl: { $ref: '#/components/schemas/TimeControl' }
         clocks: { $ref: '#/components/schemas/Clocks' }
         version: { type: integer }
+        gameRules: { $ref: '#/components/schemas/GameRules' }
         decision:
           anyOf: [{ $ref: '#/components/schemas/BotDecision' }, { type: 'null' }]
           description: Pending decision requiring caller's action before dice can be rolled.
@@ -2206,9 +2273,25 @@ components:
           type: string
           description: Resolved dicechess-rules dependency version used by the server to validate turns.
       required: [status, version, rulesVersion]
+    BotManifest:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        supportedRulesets:
+          type: array
+          description: Omission declares classical support. An empty array withdraws all casual options.
+          items: { $ref: '#/components/schemas/GameRuleset' }
+    GameRuleset:
+      type: object
+      required: [presetId, revision]
+      properties:
+        presetId: { type: string, enum: [dice-chess, dice-chess-960, opening-pawn, opening-pawn-960] }
+        revision: { type: integer, minimum: 1 }
     GameRules:
       type: object
-      description: Resolved rules and opening position for an explicit friend-game preset.
+      description: Resolved rules and opening position for a configured game preset.
       properties:
         presetId: { type: string, enum: [dice-chess, dice-chess-960, opening-pawn, opening-pawn-960] }
         profile: { type: string, enum: [dicechesscom] }

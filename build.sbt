@@ -31,8 +31,8 @@ ThisBuild / resolvers := Seq(
   Resolver.mavenCentral
 )
 
-val DiceChessRulesVersion     = "0.19.1"
-val DiceChessEngineVersion    = "0.19.1"
+val DiceChessRulesVersion     = "0.19.2"
+val DiceChessEngineVersion    = "0.19.2"
 val CatsEffectVersion         = "3.7.1"
 val Fs2Version                = "3.16.0"
 val Http4sVersion             = "0.23.37"

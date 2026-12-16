@@ -19,6 +19,7 @@ init_fixture_repo() {
   git -C "$dir" config user.name "Test Runner"
   cat >"$dir/build.sbt" <<'EOF'
 val DiceChessRulesVersion = "0.19.1"
+libraryDependencies += "com.fortemate" %% "dicechess-rules" % DiceChessRulesVersion
 EOF
   cat >"$dir/docs/src/content/docs/release-notes.md" <<'EOF'
 ---
@@ -52,6 +53,16 @@ run_case() {
       sed -i 's/0.19.1/0.19.2/' "$dir/build.sbt"
       printf '\nUpdated `rulesVersion` from `0.19.1` to `0.19.2`.\n' >>"$dir/docs/src/content/docs/release-notes.md"
       ;;
+    bump-documented-sentence-period)
+      sed -i 's/0.19.1/0.19.2/' "$dir/build.sbt"
+      printf '\nUpdated rulesVersion from 0.19.1 to 0.19.2.\n' >>"$dir/docs/src/content/docs/release-notes.md"
+      ;;
+    bump-inline-literal-without-notes)
+      sed -i 's/% DiceChessRulesVersion/% "0.19.2"/' "$dir/build.sbt"
+      ;;
+    unreadable-version)
+      printf 'val Unrelated = "1"\n' >"$dir/build.sbt"
+      ;;
     *)
       echo "unknown case $name" >&2
       exit 1
@@ -74,4 +85,7 @@ run_case unchanged 0
 run_case bump-without-notes 1
 run_case bump-missing-old 1
 run_case bump-documented 0
+run_case bump-documented-sentence-period 0
+run_case bump-inline-literal-without-notes 1
+run_case unreadable-version 1
 echo "All check-rules-version-notes tests passed."

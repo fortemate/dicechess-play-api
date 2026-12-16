@@ -15,9 +15,9 @@ extract_rules_version() {
   local content
   content=$(git show "${ref}:build.sbt" 2>/dev/null) || return 1
   local val
-  val=$(printf '%s\n' "$content" | sed -nE 's/^[[:space:]]*val[[:space:]]+DiceChessRulesVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)
-  if [ -z "$val" ]; then
-    val=$(printf '%s\n' "$content" | sed -nE 's/.*"dicechess-rules"[[:space:]]*%[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)
+  val=$(printf '%s\n' "$content" | sed -nE 's/.*"dicechess-rules"[[:space:]]*%+[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)
+  if [ -z "$val" ] && printf '%s\n' "$content" | grep -Eq '"dicechess-rules"[[:space:]]*%+[[:space:]]*DiceChessRulesVersion([^A-Za-z0-9_]|$)'; then
+    val=$(printf '%s\n' "$content" | sed -nE 's/^[[:space:]]*val[[:space:]]+DiceChessRulesVersion([[:space:]]*:[[:space:]]*String)?[[:space:]]*=[[:space:]]*"([^"]+)".*/\2/p' | head -n 1)
   fi
   printf '%s' "$val"
 }
@@ -31,15 +31,15 @@ contains_token() {
   local token="$2"
   local esc
   esc=$(escape_regex "$token")
-  printf '%s\n' "$haystack" | grep -Eq "(^|[^0-9A-Za-z._-])${esc}([^0-9A-Za-z._-]|$)"
+  printf '%s\n' "$haystack" | grep -Eq "(^|[^0-9A-Za-z._-])${esc}($|[^0-9A-Za-z._-]|\.$|\.[^0-9A-Za-z])"
 }
 
 OLD_VERSION=$(extract_rules_version "$BASE_REF" || true)
 NEW_VERSION=$(extract_rules_version "$HEAD_REF" || true)
 
 if [ -z "$OLD_VERSION" ] || [ -z "$NEW_VERSION" ]; then
-  echo "rules-version check: could not determine DiceChessRulesVersion in $BASE_REF or $HEAD_REF — skipping"
-  exit 0
+  echo "::error::rules-version check: could not determine dicechess-rules version in $BASE_REF or $HEAD_REF." >&2
+  exit 1
 fi
 
 if [ "$OLD_VERSION" = "$NEW_VERSION" ]; then

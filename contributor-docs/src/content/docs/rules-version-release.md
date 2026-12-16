@@ -10,18 +10,18 @@ House-bot operators follow their parallel private procedure under the section **
 ## 1. Before merging the dependency bump
 
 1. **Expect CI enforcement:** When `DiceChessRulesVersion` changes in `build.sbt` (including grouped Dependabot updates), `.github/workflows/rules-version-guard.yaml` runs `scripts/check-rules-version-notes.sh` and fails until `docs/src/content/docs/release-notes.md` documents the change.
-2. **Inspect upstream legality changes:** Review the `dicechess-rules` / `dicechess-engine` release notes between the old and new versions and determine whether legal turn generation changes for any served preset (`dice-chess`, `opening-pawn`, `dice-chess-960`, `opening-pawn-960`, `legacy`).
+2. **Inspect upstream legality changes:** Review the `dicechess-rules` / `dicechess-engine` release notes between the old and new versions and determine whether legal turn generation changes for any served preset (`dice-chess`, `opening-pawn`, `dice-chess-960`, `opening-pawn-960`).
 3. **Update `docs/src/content/docs/release-notes.md`:** Add an entry naming both the **old** and **new** `rulesVersion`, stating whether turn legality changes for each served preset (linking the rules library release notes), and stating the required action for locally computing clients.
 4. **Coordinate house-bot readiness:** Notify operators before production promotion so they can execute their **"Rules Version Changes"** procedure in the private house-bot deployment guide (upgrading pinned bots or validating compatibility).
 
 ## 2. Releasing and verifying production
 
 1. Tag and release through the standard release workflow once the PR passes CI and review.
-2. After deployment/promotion completes, run `scripts/post-deploy-check.sh` pinning **both** the server build tag and the expected `rulesVersion`:
+2. After deployment/promotion completes, run `scripts/post-deploy-check.sh` pinning **both** the server release tag (which already includes the leading `v`, for example `v1.2.3`) and the expected `rulesVersion`:
 
 ```bash
 BASE_URL=https://api.fortemate.com \
-  EXPECT_VERSION=v<release-tag> \
+  EXPECT_VERSION=<release-tag> \
   EXPECT_RULES_VERSION=<new-rules-version> \
   scripts/post-deploy-check.sh
 ```

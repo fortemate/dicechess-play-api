@@ -594,6 +594,11 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         app,
         Request[IO](Method.GET, uri"/auth/login?origin=https://play.fortemate.com")
       )
+      (_, emptyOriginCb) <- signInFlow(
+        app,
+        Request[IO](Method.GET, uri"/auth/login?origin=")
+          .putHeaders(Header.Raw(ci"Referer", "https://play.fortemate.com/"))
+      )
       (_, evilCb) <- signInFlow(
         app,
         Request[IO](Method.GET, uri"/auth/login")
@@ -607,6 +612,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
       assertEquals(oldCb.headers.get(ci"Location").map(_.head.value), Some("https://fortemate.com/play"))
       assertEquals(newCb.headers.get(ci"Location").map(_.head.value), Some("https://play.fortemate.com/play"))
       assertEquals(queryCb.headers.get(ci"Location").map(_.head.value), Some("https://play.fortemate.com/play"))
+      assertEquals(emptyOriginCb.headers.get(ci"Location").map(_.head.value), Some("https://play.fortemate.com/play"))
       assertEquals(evilCb.headers.get(ci"Location").map(_.head.value), Some("https://fortemate.com/play"))
       assertEquals(tamperedCb.headers.get(ci"Location").map(_.head.value), Some("https://fortemate.com/play"))
       assertEquals(cookieOf(newCb.cookies, AuthSession.ReturnOriginCookieName).maxAge, Some(0L))

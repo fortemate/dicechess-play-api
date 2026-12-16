@@ -137,10 +137,10 @@ object AuthRoutes:
   ): HttpRoutes[IO] =
     HttpRoutes.of[IO]:
       case req @ GET -> Root / "auth" / "login" =>
-        val returnOrigin = req.uri.query.params
-          .get("origin")
-          .orElse(req.headers.get(ci"Referer").map(_.head.value))
-          .flatMap(target.allowedOrigins.matchUrlOrigin)
+        val returnOrigin = List(
+          req.uri.query.params.get("origin"),
+          req.headers.get(ci"Referer").map(_.head.value)
+        ).flatten.flatMap(target.allowedOrigins.matchUrlOrigin).headOption
         val returnCookie = returnOrigin.fold(AuthSession.expiredReturnOriginCookie)(AuthSession.returnOriginCookie)
         randomState.map { state =>
           Response[IO](Status.SeeOther)

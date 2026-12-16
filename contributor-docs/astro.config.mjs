@@ -77,6 +77,7 @@ export default defineConfig({
 					items: [
 						{ label: 'Development Setup', link: '/development/' },
 						{ label: 'Testing', link: '/testing/' },
+						{ label: 'Releasing rulesVersion Changes', link: '/rules-version-release/' },
 					],
 				},
 			],

@@ -37,13 +37,15 @@
 #
 # Usage:
 #   BASE_URL=https://api.fortemate.com scripts/post-deploy-check.sh
-#   BASE_URL=... EXPECT_VERSION=v0.16.9 scripts/post-deploy-check.sh   # also pin what must be live
-#   BASE_URL=... PLAY_GAME=0 scripts/post-deploy-check.sh              # read-only subset
+#   BASE_URL=... EXPECT_VERSION=v0.16.9 scripts/post-deploy-check.sh              # also pin what must be live
+#   BASE_URL=... EXPECT_RULES_VERSION=0.19.2 scripts/post-deploy-check.sh         # also pin live rulesVersion
+#   BASE_URL=... PLAY_GAME=0 scripts/post-deploy-check.sh                         # read-only subset
 set -euo pipefail
 
 BASE_URL="${BASE_URL:?set BASE_URL, e.g. BASE_URL=https://api.fortemate.com scripts/post-deploy-check.sh}"
 BASE_URL="${BASE_URL%/}"
 EXPECT_VERSION="${EXPECT_VERSION:-}"
+EXPECT_RULES_VERSION="${EXPECT_RULES_VERSION:-}"
 PLAY_GAME="${PLAY_GAME:-1}"
 CLOCK_SECONDS="${CLOCK_SECONDS:-300}"
 
@@ -85,11 +87,16 @@ uuid() {
 
 say "target $BASE_URL"
 
-# 1) Liveness.
+# 1) Liveness and served rulesVersion.
 request GET /health
 [ "$HTTP_CODE" = "200" ] || die "GET /health -> $HTTP_CODE"
 [ "$(jq -r '.status' <<<"$HTTP_BODY")" = "ok" ] || die "GET /health did not report ok: $HTTP_BODY"
-say "GET /health ok"
+RULES_VERSION=$(jq -r '.rulesVersion | select(type == "string" and length > 0)' <<<"$HTTP_BODY")
+[ -n "$RULES_VERSION" ] || die "GET /health did not report rulesVersion: $HTTP_BODY"
+if [ -n "$EXPECT_RULES_VERSION" ] && [ "$RULES_VERSION" != "$EXPECT_RULES_VERSION" ]; then
+  die "live rulesVersion is $RULES_VERSION, expected $EXPECT_RULES_VERSION — the rules version does not match"
+fi
+say "GET /health ok (rulesVersion=$RULES_VERSION)"
 
 # 2) What is actually serving. A promotion that pulled an image without recreating the container
 # leaves the OLD build running and every other check here still passes — so this is worth pinning.

@@ -117,7 +117,15 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
       (
         store,
         session,
-        AuthRoutes(session, stubGoogle, store, noRatings, noBoard, frontend, Set.empty, allowedOrigins).orNotFound
+        AuthRoutes(
+          session,
+          stubGoogle,
+          store,
+          noRatings,
+          noBoard,
+          AuthRoutes.ReturnTarget(frontend, allowedOrigins),
+          Set.empty
+        ).orNotFound
       )
     }
 
@@ -252,7 +260,15 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
       nonAdmin   <- store.upsertOnLogin("google", "sub-user-flag", None, IO.pure("UserFlag"))
       adminToken <- session.sign(admin)
       userToken  <- session.sign(nonAdmin)
-      app = AuthRoutes(session, stubGoogle, store, noRatings, noBoard, FrontendUrl, Set(admin.id)).orNotFound
+      app = AuthRoutes(
+        session,
+        stubGoogle,
+        store,
+        noRatings,
+        noBoard,
+        AuthRoutes.ReturnTarget(FrontendUrl),
+        Set(admin.id)
+      ).orNotFound
       adminResult <- app.run(
         Request[IO](Method.GET, uri"/auth/me").addCookie(RequestCookie(AuthSession.SessionCookieName, adminToken))
       )
@@ -297,7 +313,15 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         def categoryTalliesFor(externalId: String): IO[Map[RatingCategory, ResultTally]] =
           IO.pure(Map(RatingCategory.Blitz -> ResultTally(11, 2, 5), RatingCategory.Bullet -> ResultTally(1, 0, 3)))
         def totalGamesFor(externalId: String): IO[Int] = IO.pure(0)
-      app = AuthRoutes(session, stubGoogle, store, rated, board, FrontendUrl, Set.empty).orNotFound
+      app = AuthRoutes(
+        session,
+        stubGoogle,
+        store,
+        rated,
+        board,
+        AuthRoutes.ReturnTarget(FrontendUrl),
+        Set.empty
+      ).orNotFound
       res <- app.run(
         Request[IO](Method.GET, uri"/auth/me").addCookie(RequestCookie(AuthSession.SessionCookieName, token))
       )
@@ -336,7 +360,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         empty,
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       gone <- goneApp.run(
@@ -352,7 +376,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         inactive,
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       off <- inactiveApp.run(
@@ -423,7 +447,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         FixedRename(store, NicknameUpdate.Held),
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       takenApp = AuthRoutes(
@@ -432,7 +456,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         FixedRename(store, NicknameUpdate.Taken),
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       held      <- heldApp.run(patchNickname(Some(token), "AnyName1"))
@@ -455,7 +479,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         FixedRename(store, NicknameUpdate.CooldownActive(3600.seconds)),
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       res <- app.run(patchNickname(Some(token), "AnyName2"))
@@ -471,7 +495,15 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
       // The session store still knows the user (the cookie check passes); the routes' store no longer does —
       // the same two-store technique as the GET test, standing in for a deletion between check and write.
       empty <- Ref.of[IO, Map[String, UserAccount]](Map.empty).map(StubUsers(_))
-      app = AuthRoutes(session, stubGoogle, empty, noRatings, noBoard, FrontendUrl, Set.empty).orNotFound
+      app = AuthRoutes(
+        session,
+        stubGoogle,
+        empty,
+        noRatings,
+        noBoard,
+        AuthRoutes.ReturnTarget(FrontendUrl),
+        Set.empty
+      ).orNotFound
       res <- app.run(patchNickname(Some(token), "FreshNick1"))
     yield assertEquals(res.status, Status.Unauthorized)
 

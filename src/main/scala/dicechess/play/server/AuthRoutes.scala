@@ -116,6 +116,14 @@ object AuthRoutes:
         Header.Raw(ci"Location", target)
       }
 
+  /** Where OAuth callbacks send the signed-in browser: `fallbackUrl` is the default target when sign-in starts without
+    * an allowed origin hint, and `allowedOrigins` bounds which request origins `GET /auth/login` may preserve (#341).
+    */
+  final case class ReturnTarget(
+      fallbackUrl: String,
+      allowedOrigins: Cors.AllowedOrigins = Cors.allowedOrigins("")
+  )
+
   def apply(
       session: AuthSession,
       google: GoogleIdentityProvider,
@@ -124,16 +132,15 @@ object AuthRoutes:
       // and the records they came from live in different projections — the same split `LeaderboardRoutes` uses.
       ratings: RatingStore,
       board: LeaderboardStore,
-      frontendUrl: String,
-      admins: Set[String],
-      allowedOrigins: Cors.AllowedOrigins = Cors.allowedOrigins("")
+      target: ReturnTarget,
+      admins: Set[String]
   ): HttpRoutes[IO] =
     HttpRoutes.of[IO]:
       case req @ GET -> Root / "auth" / "login" =>
         val returnOrigin = req.uri.query.params
           .get("origin")
           .orElse(req.headers.get(ci"Referer").map(_.head.value))
-          .flatMap(allowedOrigins.matchUrlOrigin)
+          .flatMap(target.allowedOrigins.matchUrlOrigin)
         val returnCookie = returnOrigin.fold(AuthSession.expiredReturnOriginCookie)(AuthSession.returnOriginCookie)
         randomState.map { state =>
           Response[IO](Status.SeeOther)
@@ -149,8 +156,8 @@ object AuthRoutes:
         val originHint = req.cookies
           .find(_.name == AuthSession.ReturnOriginCookieName)
           .map(_.content)
-          .flatMap(allowedOrigins.matchUrlOrigin)
-        val afterLogin = IO.fromEither(frontendLocation(frontendUrl, originHint))
+          .flatMap(target.allowedOrigins.matchUrlOrigin)
+        val afterLogin = IO.fromEither(frontendLocation(target.fallbackUrl, originHint))
 
         (code, state, savedState) match
           case (Some(c), Some(s), Some(saved)) if constantTimeEquals(s, saved) =>

@@ -68,8 +68,9 @@ object AuthSession:
   /** The single 401 body for a missing or unusable session, so the two owner surfaces cannot answer differently. */
   val notSignedIn: Response[IO] = Response[IO](Status.Unauthorized).withEntity("Not signed in")
 
-  val SessionCookieName: String = "access_token"
-  val StateCookieName: String   = "oauth_state"
+  val SessionCookieName: String      = "access_token"
+  val StateCookieName: String        = "oauth_state"
+  val ReturnOriginCookieName: String = "oauth_return_origin"
 
   /** The signed-in `Principal.User` behind a request, when sessions are enabled at all — `None` covers both "auth is
     * not configured on this deployment" and "this request carries no usable session", because a route treats them the
@@ -126,6 +127,10 @@ object AuthSession:
   def stateCookie(state: String): ResponseCookie = cookie(StateCookieName, state, StateTtlSeconds)
 
   def expiredStateCookie: ResponseCookie = expired(StateCookieName)
+
+  def returnOriginCookie(origin: String): ResponseCookie = cookie(ReturnOriginCookieName, origin, StateTtlSeconds)
+
+  def expiredReturnOriginCookie: ResponseCookie = expired(ReturnOriginCookieName)
 
   private def cookie(name: String, value: String, ttlSeconds: Long): ResponseCookie =
     ResponseCookie(

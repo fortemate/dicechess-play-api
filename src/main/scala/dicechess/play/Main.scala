@@ -492,7 +492,7 @@ object Main extends IOApp.Simple:
         // absence-disables idiom as everything above; GoogleAuth.configFromEnv warns on a PARTIAL Google config.
         val auth = (pgStore, googleConfig, authSession)
           .mapN { (pg, gc, s) =>
-            AuthRoutes(s, GoogleAuth.live(gc), pg, pg, pg, frontendUrl, admins)
+            AuthRoutes(s, GoogleAuth.live(gc), pg, pg, pg, frontendUrl, admins, allowedOrigins)
           }
           .getOrElse(org.http4s.HttpRoutes.empty[IO])
         // The signed-in player's own surface (#236): guest claims plus the merged history those claims produce.

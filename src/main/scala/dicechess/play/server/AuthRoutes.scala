@@ -88,7 +88,10 @@ object AuthRoutes:
   private def constantTimeEquals(a: String, b: String): Boolean =
     MessageDigest.isEqual(a.getBytes(UTF_8), b.getBytes(UTF_8))
 
-  private def frontendLocation(configured: String): Either[ParseFailure, Header.Raw] =
+  private def frontendLocation(
+      configured: String,
+      originOverride: Option[String]
+  ): Either[ParseFailure, Header.Raw] =
     Uri
       .fromString(configured)
       .filterOrElse(
@@ -98,11 +101,18 @@ object AuthRoutes:
         ParseFailure("Invalid PLAY_FRONTEND_URL", "Expected an absolute HTTP(S) URL with a host")
       )
       .map { uri =>
+        val effective = originOverride match
+          case None         => configured
+          case Some(origin) =>
+            val schemeSep = configured.indexOf("://")
+            val afterAuth = configured.indexWhere(c => c == '/' || c == '?' || c == '#', schemeSep + 3)
+            val suffix    = if afterAuth == -1 then "" else configured.substring(afterAuth)
+            origin + suffix
         // Preserve the validated spelling: rendering a parsed http4s fragment encodes '%' a second time.
         val target = if uri.path.isEmpty then
-          val (origin, suffix) = configured.span(c => c != '?' && c != '#')
+          val (origin, suffix) = effective.span(c => c != '?' && c != '#')
           origin.stripSuffix("/") + "/play" + suffix
-        else configured
+        else effective
         Header.Raw(ci"Location", target)
       }
 
@@ -115,21 +125,32 @@ object AuthRoutes:
       ratings: RatingStore,
       board: LeaderboardStore,
       frontendUrl: String,
-      admins: Set[String]
+      admins: Set[String],
+      allowedOrigins: Cors.AllowedOrigins = Cors.allowedOrigins("")
   ): HttpRoutes[IO] =
-    val afterLogin = IO.fromEither(frontendLocation(frontendUrl))
     HttpRoutes.of[IO]:
-      case GET -> Root / "auth" / "login" =>
+      case req @ GET -> Root / "auth" / "login" =>
+        val returnOrigin = req.uri.query.params
+          .get("origin")
+          .orElse(req.headers.get(ci"Referer").map(_.head.value))
+          .flatMap(allowedOrigins.matchUrlOrigin)
+        val returnCookie = returnOrigin.fold(AuthSession.expiredReturnOriginCookie)(AuthSession.returnOriginCookie)
         randomState.map { state =>
           Response[IO](Status.SeeOther)
             .putHeaders(Location(Uri.unsafeFromString(google.authorizeUrl(state))))
             .addCookie(AuthSession.stateCookie(state))
+            .addCookie(returnCookie)
         }
 
       case req @ GET -> Root / "auth" / "callback" =>
         val code       = req.uri.query.params.get("code")
         val state      = req.uri.query.params.get("state")
         val savedState = req.cookies.find(_.name == AuthSession.StateCookieName).map(_.content)
+        val originHint = req.cookies
+          .find(_.name == AuthSession.ReturnOriginCookieName)
+          .map(_.content)
+          .flatMap(allowedOrigins.matchUrlOrigin)
+        val afterLogin = IO.fromEither(frontendLocation(frontendUrl, originHint))
 
         (code, state, savedState) match
           case (Some(c), Some(s), Some(saved)) if constantTimeEquals(s, saved) =>
@@ -142,6 +163,7 @@ object AuthRoutes:
               .putHeaders(location)
               .addCookie(session.sessionCookie(token))
               .addCookie(AuthSession.expiredStateCookie)
+              .addCookie(AuthSession.expiredReturnOriginCookie)
 
             flow.handleErrorWith { err =>
               Console[IO].errorln(s"[play][auth] OAuth callback failed: $err") *>
@@ -150,7 +172,8 @@ object AuthRoutes:
           case (None, _, _) => BadRequest("Missing authorization code")
           case _            =>
             // Missing or mismatched state ⇒ possible CSRF; refuse and clear the stale cookie.
-            BadRequest("Invalid OAuth state").map(_.addCookie(AuthSession.expiredStateCookie))
+            BadRequest("Invalid OAuth state")
+              .map(_.addCookie(AuthSession.expiredStateCookie).addCookie(AuthSession.expiredReturnOriginCookie))
 
       case req @ GET -> Root / "auth" / "me" =>
         session.userFor(req).flatMap {

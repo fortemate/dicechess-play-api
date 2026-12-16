@@ -259,3 +259,42 @@ class CorsSuite extends munit.CatsEffectSuite:
     assert(!absent.allowed.isExplicitlyConfigured)
     assertEquals(absent.rejected, Nil)
     assert(!absent.isEntirelyUnusable, "a blank value is a deliberate allow-all, not a mistake")
+
+  test("dual play-site origins accept credentialed requests from both and refuse unlisted origins (#341)"):
+    val both   = "https://fortemate.com,https://play.fortemate.com"
+    val authed = Cors.policy(both).apply(HealthRoutes("1.2.3").orNotFound)
+
+    def fetch(originHeader: String) =
+      authed.run(Request[IO](Method.GET, uri"/health").putHeaders(origin(originHeader)))
+
+    def preflight(originHeader: String) =
+      authed.run(
+        Request[IO](Method.OPTIONS, uri"/showcase/claim").putHeaders(
+          origin(originHeader),
+          Header.Raw(ci"Access-Control-Request-Method", "POST"),
+          Header.Raw(ci"Access-Control-Request-Headers", "content-type")
+        )
+      )
+
+    for
+      rOld      <- fetch("https://fortemate.com")
+      rNew      <- fetch("https://play.fortemate.com")
+      rUnlisted <- fetch("https://unlisted.example")
+      pOld      <- preflight("https://fortemate.com")
+      pNew      <- preflight("https://play.fortemate.com")
+      pUnlisted <- preflight("https://unlisted.example")
+    yield
+      assertEquals(allowOrigin(rOld.headers), Some("https://fortemate.com"))
+      assertEquals(rOld.headers.get(ci"Access-Control-Allow-Credentials").map(_.head.value), Some("true"))
+      assertEquals(allowOrigin(rNew.headers), Some("https://play.fortemate.com"))
+      assertEquals(rNew.headers.get(ci"Access-Control-Allow-Credentials").map(_.head.value), Some("true"))
+      assertEquals(allowOrigin(rUnlisted.headers), None)
+      assertEquals(allowOrigin(pOld.headers), Some("https://fortemate.com"))
+      assertEquals(allowOrigin(pNew.headers), Some("https://play.fortemate.com"))
+      assertEquals(allowOrigin(pUnlisted.headers), None)
+
+    val parsed = Cors.allowedOrigins(both)
+    assertEquals(parsed.matchUrlOrigin("https://fortemate.com/play"), Some("https://fortemate.com"))
+    assertEquals(parsed.matchUrlOrigin("https://play.fortemate.com/lobby"), Some("https://play.fortemate.com"))
+    assertEquals(parsed.matchUrlOrigin("https://play.fortemate.com:443/"), Some("https://play.fortemate.com"))
+    assertEquals(parsed.matchUrlOrigin("https://unlisted.example/play"), None)

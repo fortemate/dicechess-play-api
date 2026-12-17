@@ -1,0 +1,37 @@
+name: "CI: Rules Version Release Guard"
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/check-rules-version-notes.sh"
+      - "scripts/test-rules-version-notes.sh"
+      - "scripts/post-deploy-check.sh"
+      - "scripts/test-post-deploy-check.sh"
+      - ".github/workflows/rules-version-guard.yaml"
+
+permissions: {}
+
+jobs:
+  rules-version-guard:
+    name: Rules version guard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run rules version guard tests
+        run: |
+          bash scripts/test-rules-version-notes.sh
+          bash scripts/test-post-deploy-check.sh
+
+      - name: Check release notes on dicechess-rules version changes
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          bash scripts/check-rules-version-notes.sh "origin/${{ github.base_ref }}" HEAD

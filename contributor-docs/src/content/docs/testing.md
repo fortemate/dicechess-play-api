@@ -76,10 +76,10 @@ pulled an image without recreating the container all still read as PASS.
 `scripts/post-deploy-check.sh` covers that half against a running deployment:
 
 ```bash
-BASE_URL=https://api.fortemate.com EXPECT_VERSION=v0.16.9 scripts/post-deploy-check.sh
+BASE_URL=https://api.fortemate.com EXPECT_VERSION=v0.16.9 EXPECT_RULES_VERSION=0.19.2 scripts/post-deploy-check.sh
 ```
 
-It pins what is really serving (`GET /version` — the promotion may not have taken), proves the
+It pins what is really serving (`GET /version` — the promotion may not have taken — and `rulesVersion` on `GET /health` when `EXPECT_RULES_VERSION` is set), proves the
 catalog is mounted at all (that route is absent without a database), then **starts one real game
 against a catalog bot** and asserts the bot's seat came back carrying its settled rating.
 

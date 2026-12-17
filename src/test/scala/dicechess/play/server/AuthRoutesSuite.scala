@@ -22,7 +22,7 @@ import dicechess.play.store.{
 import org.http4s.circe.CirceEntityCodec.given
 import org.http4s.headers.{Location, `Retry-After`}
 import org.http4s.implicits.*
-import org.http4s.{Method, Request, RequestCookie, ResponseCookie, SameSite, Status, Uri}
+import org.http4s.{Header, Method, Request, RequestCookie, ResponseCookie, SameSite, Status, Uri}
 import org.typelevel.ci.*
 
 import java.util.UUID
@@ -107,11 +107,26 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
 
   private def fixture: IO[(StubUsers, AuthSession, org.http4s.HttpApp[IO])] = fixtureAt(FrontendUrl)
 
-  private def fixtureAt(frontend: String): IO[(StubUsers, AuthSession, org.http4s.HttpApp[IO])] =
+  private def fixtureAt(
+      frontend: String,
+      allowedOrigins: Cors.AllowedOrigins = Cors.allowedOrigins("")
+  ): IO[(StubUsers, AuthSession, org.http4s.HttpApp[IO])] =
     Ref.of[IO, Map[String, UserAccount]](Map.empty).map { ref =>
       val store   = StubUsers(ref)
       val session = AuthSession(store, Secret)
-      (store, session, AuthRoutes(session, stubGoogle, store, noRatings, noBoard, frontend, Set.empty).orNotFound)
+      (
+        store,
+        session,
+        AuthRoutes(
+          session,
+          stubGoogle,
+          store,
+          noRatings,
+          noBoard,
+          AuthRoutes.ReturnTarget(frontend, allowedOrigins),
+          Set.empty
+        ).orNotFound
+      )
     }
 
   private def cookieOf(cookies: List[ResponseCookie], name: String): ResponseCookie =
@@ -245,7 +260,15 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
       nonAdmin   <- store.upsertOnLogin("google", "sub-user-flag", None, IO.pure("UserFlag"))
       adminToken <- session.sign(admin)
       userToken  <- session.sign(nonAdmin)
-      app = AuthRoutes(session, stubGoogle, store, noRatings, noBoard, FrontendUrl, Set(admin.id)).orNotFound
+      app = AuthRoutes(
+        session,
+        stubGoogle,
+        store,
+        noRatings,
+        noBoard,
+        AuthRoutes.ReturnTarget(FrontendUrl),
+        Set(admin.id)
+      ).orNotFound
       adminResult <- app.run(
         Request[IO](Method.GET, uri"/auth/me").addCookie(RequestCookie(AuthSession.SessionCookieName, adminToken))
       )
@@ -290,7 +313,15 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         def categoryTalliesFor(externalId: String): IO[Map[RatingCategory, ResultTally]] =
           IO.pure(Map(RatingCategory.Blitz -> ResultTally(11, 2, 5), RatingCategory.Bullet -> ResultTally(1, 0, 3)))
         def totalGamesFor(externalId: String): IO[Int] = IO.pure(0)
-      app = AuthRoutes(session, stubGoogle, store, rated, board, FrontendUrl, Set.empty).orNotFound
+      app = AuthRoutes(
+        session,
+        stubGoogle,
+        store,
+        rated,
+        board,
+        AuthRoutes.ReturnTarget(FrontendUrl),
+        Set.empty
+      ).orNotFound
       res <- app.run(
         Request[IO](Method.GET, uri"/auth/me").addCookie(RequestCookie(AuthSession.SessionCookieName, token))
       )
@@ -329,7 +360,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         empty,
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       gone <- goneApp.run(
@@ -345,7 +376,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         inactive,
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       off <- inactiveApp.run(
@@ -416,7 +447,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         FixedRename(store, NicknameUpdate.Held),
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       takenApp = AuthRoutes(
@@ -425,7 +456,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         FixedRename(store, NicknameUpdate.Taken),
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       held      <- heldApp.run(patchNickname(Some(token), "AnyName1"))
@@ -448,7 +479,7 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
         FixedRename(store, NicknameUpdate.CooldownActive(3600.seconds)),
         noRatings,
         noBoard,
-        FrontendUrl,
+        AuthRoutes.ReturnTarget(FrontendUrl),
         Set.empty
       ).orNotFound
       res <- app.run(patchNickname(Some(token), "AnyName2"))
@@ -464,7 +495,15 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
       // The session store still knows the user (the cookie check passes); the routes' store no longer does —
       // the same two-store technique as the GET test, standing in for a deletion between check and write.
       empty <- Ref.of[IO, Map[String, UserAccount]](Map.empty).map(StubUsers(_))
-      app = AuthRoutes(session, stubGoogle, empty, noRatings, noBoard, FrontendUrl, Set.empty).orNotFound
+      app = AuthRoutes(
+        session,
+        stubGoogle,
+        empty,
+        noRatings,
+        noBoard,
+        AuthRoutes.ReturnTarget(FrontendUrl),
+        Set.empty
+      ).orNotFound
       res <- app.run(patchNickname(Some(token), "FreshNick1"))
     yield assertEquals(res.status, Status.Unauthorized)
 
@@ -523,6 +562,61 @@ class AuthRoutesSuite extends munit.CatsEffectSuite:
       assertEquals(gone, None)
       assertEquals(after.status, Status.Unauthorized, "a valid token for a deleted account is not a session")
       assertEquals(repeat.status, Status.Unauthorized, "the second attempt has no session left to act on")
+
+  test("a successful callback returns to the allowlisted site origin that started sign-in (#341)"):
+    val bothOrigins = Cors.allowedOrigins("https://fortemate.com,https://play.fortemate.com")
+
+    def signInFlow(app: org.http4s.HttpApp[IO], loginReq: Request[IO]) =
+      for
+        login <- app.run(loginReq)
+        state           = cookieOf(login.cookies, AuthSession.StateCookieName).content
+        returnCookieOpt = login.cookies.find(_.name == AuthSession.ReturnOriginCookieName)
+        cbReq0          = callbackRequest("good-code", state, Some(state))
+        cbReq           = returnCookieOpt
+          .filter(_.maxAge.forall(_ > 0L))
+          .fold(cbReq0)(c => cbReq0.addCookie(RequestCookie(AuthSession.ReturnOriginCookieName, c.content)))
+        cb <- app.run(cbReq)
+      yield (login, cb)
+
+    for
+      (_, _, app) <- fixtureAt("https://fortemate.com", bothOrigins)
+      (_, oldCb)  <- signInFlow(
+        app,
+        Request[IO](Method.GET, uri"/auth/login")
+          .putHeaders(Header.Raw(ci"Referer", "https://fortemate.com/lobby"))
+      )
+      (_, newCb) <- signInFlow(
+        app,
+        Request[IO](Method.GET, uri"/auth/login")
+          .putHeaders(Header.Raw(ci"Referer", "https://play.fortemate.com/"))
+      )
+      (_, queryCb) <- signInFlow(
+        app,
+        Request[IO](Method.GET, uri"/auth/login?origin=https://play.fortemate.com")
+      )
+      (_, emptyOriginCb) <- signInFlow(
+        app,
+        Request[IO](Method.GET, uri"/auth/login?origin=")
+          .putHeaders(Header.Raw(ci"Referer", "https://play.fortemate.com/"))
+      )
+      (_, evilCb) <- signInFlow(
+        app,
+        Request[IO](Method.GET, uri"/auth/login")
+          .putHeaders(Header.Raw(ci"Referer", "https://evil.example/play"))
+      )
+      tamperedCb <- app.run(
+        callbackRequest("good-code", "s1", Some("s1"))
+          .addCookie(RequestCookie(AuthSession.ReturnOriginCookieName, "https://evil.example"))
+      )
+    yield
+      assertEquals(oldCb.headers.get(ci"Location").map(_.head.value), Some("https://fortemate.com/play"))
+      assertEquals(newCb.headers.get(ci"Location").map(_.head.value), Some("https://play.fortemate.com/play"))
+      assertEquals(queryCb.headers.get(ci"Location").map(_.head.value), Some("https://play.fortemate.com/play"))
+      assertEquals(emptyOriginCb.headers.get(ci"Location").map(_.head.value), Some("https://play.fortemate.com/play"))
+      assertEquals(evilCb.headers.get(ci"Location").map(_.head.value), Some("https://fortemate.com/play"))
+      assertEquals(tamperedCb.headers.get(ci"Location").map(_.head.value), Some("https://fortemate.com/play"))
+      assertEquals(cookieOf(newCb.cookies, AuthSession.ReturnOriginCookieName).maxAge, Some(0L))
+      assertEquals(cookieOf(tamperedCb.cookies, AuthSession.ReturnOriginCookieName).maxAge, Some(0L))
 
   private def signedGet(path: String, token: String): Request[IO] =
     Request[IO](Method.GET, Uri.unsafeFromString(path))

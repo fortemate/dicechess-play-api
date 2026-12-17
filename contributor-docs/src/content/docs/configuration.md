@@ -68,7 +68,7 @@ in their queues undelivered. Boot warns on stderr, and nothing else complains.
 | `PLAY_RATED_FOR_HUMANS` | Deprecated since #279; ignored if set. Rated play is chosen by the player at game/seek creation. Boot logs a warning if present. |
 | `PLAY_OPEN_TO_HUMANS` | Deprecated since #310; ignored if set. Catalog availability is managed via `/admin/bots/{team}/{name}/open-to-humans`. Boot logs a warning if present. |
 | `PLAY_ADMINS` | Comma-separated **account uuids** granted the admin bot surface (#273): `/admin/bots/{team}/{name}/…` drives any registered bot without its token — ladder, catalog, description, capacity, token rotation — every write audited in `admin_actions`. Uuids, not nicknames: nicknames rename and release. Needs `PLAY_SESSION_SECRET` **and** persistence; boot warns loudly when set without them. Malformed entries are skipped and reported by **position only** — never by value, since one of them may be a secret pasted into the wrong variable. When staged webhook management is enabled, the parsed, sorted allow-list is also hashed into the instance's admin-authority generation; the raw ids are not copied to the generation table. |
-| `PLAY_CORS_ORIGINS` | Exact comma-separated browser origins, each one lower-case `scheme://host[:port]` with no path, no wildcard, and no explicitly written default port. Unset or blank allows any origin only in credential-less CORS mode. A non-empty list enables credentialed CORS and is mandatory for staged webhook session mutations, whose server-side guard also requires an exact `Origin` match and `X-DiceChess-CSRF: 1`. Unusable entries are reported on stderr and ignored; a non-empty value with **no** usable entry **fails startup** rather than silently degrading to allow-all — see the warning below. |
+| `PLAY_CORS_ORIGINS` | Exact comma-separated browser origins, each one lower-case `scheme://host[:port]` with no path, no wildcard, and no explicitly written default port. Unset or blank allows any origin only in credential-less CORS mode. A non-empty list enables credentialed CORS, governs both `fortemate.com` and `play.fortemate.com` during the site move, supplies the allowed return origins for `GET /auth/login` → `GET /auth/callback`, and is mandatory for session-backed `Origin` CSRF guards (`/me/bots/*/webhook*`, `/admin/bots/*/webhook*`, `/showcase/claim`, `/rematch`). Unusable entries are reported on stderr and ignored; a non-empty value with **no** usable entry **fails startup** rather than silently degrading to allow-all — see the warning below. |
 | `PLAY_MAX_INLINE_TURN_PATHS` | Removed in Play API `v1.0.0`. Delete this setting from server deployments. Clients fetch the full tree from `GET /games/{id}/moves`. |
 | `PLAY_DRAW_REOFFER_TURNS` | Optional, default `0` (non-positive value means the right never returns on its own). Controls after how many of a seat's own completed turns the right to offer a draw returns without an opponent's offer. Under the default, draw offers follow a strict passing right (the right transfers to the opponent upon offering and only returns if the opponent offers back). Setting a positive integer (e.g. `5`) enables automatic return after N turns, loosening the anti-spam rule and producing draw offer cooldowns with `availableAfterTurns`. |
 | `PLAY_INVITATION_JOIN_WINDOW_SECONDS` | Optional, default `600`; valid range `60..86400`. How long a game by link created with `awaitJoins` waits for both seats before it is aborted ([Games by link](../games-by-link/)). Read at boot; a change applies to games created after it, and a waiting game keeps the deadline it was created with across restarts. An invalid value fails startup. |
@@ -95,9 +95,9 @@ boot — someone clearly tried to enable sign-in — instead of the usual silent
 | --- | --- |
 | `GOOGLE_CLIENT_ID` | The OAuth client (Google Cloud console). Required. |
 | `GOOGLE_CLIENT_SECRET` | Its secret. Required. |
-| `GOOGLE_REDIRECT_URI` | Must match the console entry, e.g. `https://api.fortemate.com/auth/callback`. Required. |
-| `PLAY_SESSION_SECRET` | HMAC key for session JWTs (e.g. `openssl rand -base64 48`). Required; no fallback on purpose. |
-| `PLAY_FRONTEND_URL` | Destination after successful sign-in. An origin opens its `/play` game hub (default `https://fortemate.com/play`, local `http://localhost:5173/play`). An explicit non-root path is used as configured. |
+| `GOOGLE_REDIRECT_URI` | Must match the Google Cloud console entry on the **API host** (e.g. `https://api.fortemate.com/auth/callback`). Independent of which site origin initiated sign-in. Required. |
+| `PLAY_SESSION_SECRET` | HMAC key for session JWTs (e.g. `openssl rand -base64 48`). Required; no fallback on purpose. The `access_token` cookie is host-only on the API host with `SameSite=Lax; HttpOnly; Secure`, so it remains valid across site origins sharing the same registrable domain (`fortemate.com` and `play.fortemate.com`). |
+| `PLAY_FRONTEND_URL` | Default destination after successful sign-in when `GET /auth/login` was not initiated from an origin listed in `PLAY_CORS_ORIGINS`. When the visitor arrives from an allow-listed origin (via `Referer` or `?origin=`), the callback replaces the origin while keeping the configured path/query/fragment (an empty path opens `/play`). Defaults to `https://fortemate.com` → `/play`. |
 
 With sign-in enabled, `PLAY_CORS_ORIGINS` must be a real allow-list: the empty allow-all mode
 stays credential-less by design, so the SPA's credentialed fetches would fail against it.
@@ -228,3 +228,38 @@ that snapshot would be the only copy of the game's history. On a deployment whos
 the archive table, retention therefore reclaims nothing and appears not to work. Run the
 archive backfill first; the retained count appears in the log line.
 :::
+
+## Switching the play site address (`fortemate.com` → `play.fortemate.com`)
+
+Only two server settings depend on the address of the play site:
+
+- `PLAY_CORS_ORIGINS` — controls credentialed CORS responses, session-backed CSRF `Origin` checks
+  (`/me/bots/*/webhook*`, `/admin/bots/*/webhook*`, `/showcase/claim`, `/rematch`), and the origins
+  that `GET /auth/login` may return the signed-in visitor to.
+- `PLAY_FRONTEND_URL` — fallback post-login redirect target when no allow-listed origin initiated
+  sign-in (and supplies the target path such as `/play` when an allow-listed origin is used).
+
+`GOOGLE_REDIRECT_URI` points at the API host (`/auth/callback`) and does **not** change when the play
+site moves. Because the `access_token` cookie is host-only on the API host with `SameSite=Lax`, one
+sign-in stays valid for both `https://fortemate.com` and `https://play.fortemate.com` as long as
+both share the registrable domain `fortemate.com`.
+
+### Rollout order
+
+1. **Enable both origins side by side:** set
+   `PLAY_CORS_ORIGINS=https://fortemate.com,https://play.fortemate.com` (leaving
+   `PLAY_FRONTEND_URL=https://fortemate.com` as fallback initially) and restart the API.
+2. **Verify both sites:** confirm credentialed requests, `POST` mutations with `Origin`, and
+   `/auth/login` → `/auth/callback` sign-in return work from both `https://fortemate.com` and
+   `https://play.fortemate.com`, and that requests from an unlisted `Origin` are refused.
+3. **Switch the fallback default:** once the game UI is live on the new host, set
+   `PLAY_FRONTEND_URL=https://play.fortemate.com` and restart.
+4. **Retire the old origin:** only after `fortemate.com` redirects away and no longer serves game
+   clients directly, remove `https://fortemate.com` from `PLAY_CORS_ORIGINS`.
+
+### Rollback
+
+- Before retiring the old origin: set `PLAY_FRONTEND_URL=https://fortemate.com` and restart; both
+  origins remain accepted while `PLAY_CORS_ORIGINS` lists both.
+- After retiring the old origin: add `https://fortemate.com` back to `PLAY_CORS_ORIGINS` (and
+  restore `PLAY_FRONTEND_URL=https://fortemate.com` if needed) and restart.

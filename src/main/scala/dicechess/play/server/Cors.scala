@@ -44,6 +44,21 @@ object Cors:
       case concrete @ Origin.HostList(hosts) if hosts.tail.isEmpty => values.contains(render(concrete))
       case _                                                       => false
 
+    /** Extract and validate a canonical `scheme://host[:port]` origin from a URL string (such as a `Referer` header or
+      * explicit origin parameter), returning its rendered origin only if it matches an entry in this allow-list.
+      */
+    def matchUrlOrigin(rawUrl: String): Option[String] =
+      Uri.fromString(rawUrl.trim).toOption.flatMap { uri =>
+        (uri.scheme, uri.host) match
+          case (Some(scheme), Some(host)) =>
+            val lowerScheme = scheme.value.toLowerCase(java.util.Locale.ROOT)
+            val defaultPort = if lowerScheme == "https" then 443 else if lowerScheme == "http" then 80 else -1
+            val portSuffix  = uri.port.filter(_ != defaultPort).fold("")(p => s":$p")
+            val candidate   = s"$lowerScheme://${host.renderString.toLowerCase(java.util.Locale.ROOT)}$portSuffix"
+            Origin.parse(candidate).toOption.filter(allows).map(render)
+          case _ => None
+      }
+
   /** A parsed allow-list together with the entries that were thrown away, so a caller can tell "the operator asked for
     * nothing" apart from "the operator asked for something unusable".
     */

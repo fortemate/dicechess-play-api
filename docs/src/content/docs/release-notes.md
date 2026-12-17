@@ -29,3 +29,8 @@ Whenever a Play API release changes the resolved `dicechess-rules` version (`rul
 
 - **Previous version:** `0.19.1` -> **Current version:** `0.19.2` ([`dicechess-engine` releases](https://github.com/fortemate/dicechess-engine/releases)).
 - **Turn legality:** No breaking turn-legality changes to served presets beyond the engine `0.19.2` maintenance update; locally computing bots pinning `0.19.1` will see `rulesVersion: "0.19.2"` on `GET /health` and game states and should fall back to `GET /games/{id}/moves` unless upgraded to `0.19.2` or declared equivalent.
+
+### `dicechess-rules` `0.19.2` -> `0.19.3` (shipped in Play API `0.19.3` dependency update, PR `#373`)
+
+- **Previous version:** `0.19.2` -> **Current version:** `0.19.3` ([`dicechess-engine` releases](https://github.com/fortemate/dicechess-engine/releases)).
+- **Turn legality:** No breaking turn-legality changes to served presets (`dice-chess`, `opening-pawn`, `dice-chess-960`, `opening-pawn-960`); the engine `0.19.3` update adds Chess960 support in starter bot searches and documents Random King Capture, neither of which changes legal turn generation. Locally computing bots pinning `0.19.2` will see `rulesVersion: "0.19.3"` on `GET /health` and game states and should fall back to `GET /games/{id}/moves` unless upgraded to `0.19.3` or declared equivalent.

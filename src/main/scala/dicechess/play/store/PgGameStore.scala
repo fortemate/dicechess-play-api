@@ -2868,7 +2868,7 @@ final class PgGameStore private (
           .to[List]
           .map(_.map(PgGameStore.toRow).filter(row => RatingCategory.ofStored(row.timeControl).contains(category)))
       yield GameResultsStore.ReportSource(rows, Math.toIntExact(total - rows.size.toLong), categoryCutoff)
-      tx.transact(xa).timed("strengthReportSource").map(_.asRight[GameResultsStore.ReportSourceError])
+      tx.transact(xa).timed("strengthReportSource", BackfillTimeout).map(_.asRight[GameResultsStore.ReportSourceError])
 
   private[store] def strengthReportRowsQuery(category: RatingCategory, lower: Option[Instant]): Fragment =
     val window = lower.fold(Fragment.empty)(cutoff => fr" AND finished_at >= $cutoff")

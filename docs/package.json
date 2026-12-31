@@ -12,15 +12,15 @@
     "astro": "astro"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.43.3",
-    "astro": "^7.5.2",
+    "@astrojs/starlight": "^0.43.4",
+    "astro": "^7.5.3",
     "astro-mermaid": "^2.2.2",
     "mermaid": "^11.17.2",
     "sharp": "^0.35.6",
-    "starlight-openapi": "^0.27.2"
+    "starlight-openapi": "^0.27.3"
   },
   "devDependencies": {
-    "ajv": "^8.17.1",
-    "wrangler": "^4.176.0"
+    "ajv": "^8.21.0",
+    "wrangler": "^4.177.0"
   }
 }
